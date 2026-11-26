@@ -108,6 +108,7 @@ impl World {
             online: self.liveness.online.contains(&node.id),
             records: self.names.accepted(node.id),
             exit_node,
+            os: node.info.os.clone(),
         }
     }
 }

@@ -408,6 +408,7 @@ impl Engine {
                     taken: mesh.peer_taken(peer),
                     online: view.attached.contains_key(&peer.key),
                     exit_node: peer.exit_node,
+                    os: peer.os.clone(),
                     path,
                     last_handshake_secs: counters
                         .and_then(|counters| counters.last_handshake)

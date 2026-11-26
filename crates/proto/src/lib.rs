@@ -3,6 +3,7 @@ mod dns;
 mod ipc;
 mod key;
 mod netmap;
+mod os;
 mod relay;
 mod signal;
 
@@ -24,6 +25,7 @@ pub use netmap::{
     NetMapResponse, Network, NodeId, PacketRule, Peer, PortRange, PortRangeError, Proto,
     RecordState, RecordStatus, RejectReason, SelfNode,
 };
+pub use os::{MAX_OS_LEN, Os, OsError};
 pub use relay::{
     MAX_RELAY_FRAME, MAX_RELAY_PAYLOAD, RELAY_KEEPALIVE, RELAY_PROTOCOL, RELAY_TIMEOUT, RelayFrame,
 };

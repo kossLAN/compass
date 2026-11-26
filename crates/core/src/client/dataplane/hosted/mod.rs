@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use compass_net::{AsyncDevice, NetError, Protect, Stun, Tun, UserspaceDevice};
-use compass_proto::{DnsName, PrivateKey, PublicKey};
+use compass_proto::{DnsName, Os, PrivateKey, PublicKey};
 use ipnet::IpNet;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -41,13 +41,15 @@ pub struct Underlying {
 #[derive(Clone)]
 pub struct HostedPlatform {
     provider: Arc<dyn TunProvider>,
+    os: Os,
     underlying: Arc<ArcSwap<Underlying>>,
 }
 
 impl HostedPlatform {
-    pub fn new(provider: Arc<dyn TunProvider>) -> Self {
+    pub fn new(provider: Arc<dyn TunProvider>, os: Os) -> Self {
         Self {
             provider,
+            os,
             underlying: Arc::default(),
         }
     }
@@ -60,6 +62,10 @@ impl HostedPlatform {
 #[async_trait::async_trait]
 impl Platform for HostedPlatform {
     type Device = ();
+
+    fn os(&self) -> Os {
+        self.os.clone()
+    }
 
     async fn local_networks(&self, (): &()) -> Option<LocalNetworks> {
         let networks = self.underlying.load().local_networks.clone();

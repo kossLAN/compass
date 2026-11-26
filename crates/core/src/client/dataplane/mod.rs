@@ -8,7 +8,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::SystemTime;
 
 use compass_net::{DeviceState, MeshRules, NetError, PeerOp, PeerSpec, Stun, plan_peers};
-use compass_proto::{NodeId, PacketRule, PrivateKey, PublicKey};
+use compass_proto::{NodeId, Os, PacketRule, PrivateKey, PublicKey};
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 
 pub use self::hosted::{HostedPlatform, TunProvider, TunShape, Underlying};
@@ -233,6 +233,8 @@ pub trait Backend: Send + Sync {
 #[async_trait::async_trait]
 pub trait Platform: Send + Sync + 'static {
     type Device: PartialEq + Send + Sync + 'static;
+
+    fn os(&self) -> Os;
 
     async fn local_networks(&self, device: &Self::Device) -> Option<LocalNetworks>;
 

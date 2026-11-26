@@ -93,6 +93,10 @@ fn print_status(report: &StatusReport) -> anyhow::Result<()> {
     write_field(&mut out, "state", state)?;
     write_field(&mut out, "key", report.key)?;
 
+    if let Some(os) = &report.os {
+        write_field(&mut out, "os", os)?;
+    }
+
     for lighthouse in &report.lighthouses {
         let state = match &lighthouse.state {
             LighthouseState::Connecting => "connecting".to_owned(),
@@ -179,6 +183,9 @@ fn print_status(report: &StatusReport) -> anyhow::Result<()> {
             vec![
                 name,
                 format!("{}{}", join(&peer.addresses), taken(&peer.taken)),
+                peer.os
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), ToString::to_string),
                 path,
                 handshake,
             ]
@@ -186,7 +193,11 @@ fn print_status(report: &StatusReport) -> anyhow::Result<()> {
         .collect();
 
     writeln!(out)?;
-    write_table(&mut out, &["PEER", "ADDRESSES", "PATH", "HANDSHAKE"], &rows)?;
+    write_table(
+        &mut out,
+        &["PEER", "ADDRESSES", "OS", "PATH", "HANDSHAKE"],
+        &rows,
+    )?;
     Ok(())
 }
 

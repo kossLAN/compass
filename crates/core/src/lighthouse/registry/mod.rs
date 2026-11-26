@@ -142,5 +142,10 @@ fn validate(info: &NodeInfo) -> Result<(), AnnounceError> {
         )));
     }
 
+    if let Some(os) = &info.os {
+        os.check()
+            .map_err(|error| AnnounceError::Invalid(error.to_string()))?;
+    }
+
     Ok(())
 }

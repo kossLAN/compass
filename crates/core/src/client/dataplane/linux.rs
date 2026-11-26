@@ -7,7 +7,7 @@ use compass_net::{
     Dataplane, DeviceSpec, Firewall, LocalAddress, NetError, NodeRules, RouteSpec, RuleSpec, Stun,
     Wireguard,
 };
-use compass_proto::{PrivateKey, PublicKey};
+use compass_proto::{Os, PrivateKey, PublicKey};
 use ipnet::IpNet;
 
 use super::{
@@ -38,6 +38,16 @@ impl LinuxPlatform {
 #[async_trait::async_trait]
 impl Platform for LinuxPlatform {
     type Device = InterfaceConfig;
+
+    fn os(&self) -> Os {
+        let distribution = ["/etc/os-release", "/usr/lib/os-release"]
+            .iter()
+            .find_map(|path| std::fs::read_to_string(path).ok())
+            .and_then(|release| distribution(&release));
+        let version =
+            distribution.or_else(|| std::fs::read_to_string("/proc/sys/kernel/osrelease").ok());
+        Os::new(std::env::consts::OS, version.as_deref())
+    }
 
     async fn local_networks(&self, device: &InterfaceConfig) -> Option<LocalNetworks> {
         match self.dataplane.local_addresses().await {
@@ -327,6 +337,22 @@ fn local_networks(addresses: &[LocalAddress], interface: &str, exclude: &[String
     networks.sort_unstable();
     networks.dedup();
     networks
+}
+
+fn distribution(release: &str) -> Option<String> {
+    let field = |key: &str| {
+        release.lines().find_map(|line| {
+            let value = line.strip_prefix(key)?.strip_prefix('=')?;
+            let value = value.trim().trim_matches(['"', '\'']);
+            (!value.is_empty()).then(|| value.to_owned())
+        })
+    };
+    let name = field("NAME")?;
+
+    Some(match field("VERSION_ID") {
+        Some(version) => format!("{name} {version}"),
+        None => name,
+    })
 }
 
 fn matches_glob(pattern: &str, name: &str) -> bool {

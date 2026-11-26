@@ -2,7 +2,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DnsName, DnsRecord, NodeId, PublicKey, RecordState};
+use crate::{DnsName, DnsRecord, NodeId, Os, PublicKey, RecordState};
 
 pub const MAX_IPC_LINE: usize = 64 * 1024;
 
@@ -44,6 +44,8 @@ pub struct StatusReport {
     pub phase: Phase,
     pub lighthouses: Vec<LighthouseStatus>,
     pub key: PublicKey,
+    #[serde(default)]
+    pub os: Option<Os>,
     pub observed_endpoints: Vec<SocketAddr>,
     pub nodes: Vec<NodeStatus>,
     pub exit_node: Option<ExitNodeStatus>,
@@ -98,6 +100,8 @@ pub struct PeerStatus {
     pub taken: Vec<IpAddr>,
     pub online: bool,
     pub exit_node: bool,
+    #[serde(default)]
+    pub os: Option<Os>,
     pub path: PathKind,
     pub last_handshake_secs: Option<u64>,
     pub rx_bytes: u64,

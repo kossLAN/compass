@@ -5,7 +5,7 @@ use std::sync::Arc;
 use compass_config::ConfigError;
 use compass_proto::{
     DnsName, DnsRecord, ExitNodeChoice, ExitNodeStatus, LighthouseState, LighthouseStatus,
-    MAX_RECORDS, NetMap, Network, NodeInfo, NodeStatus, Phase, RecordEntry, SignalEnvelope,
+    MAX_RECORDS, NetMap, Network, NodeInfo, NodeStatus, Os, Phase, RecordEntry, SignalEnvelope,
     StatusReport,
 };
 use ipnet::IpNet;
@@ -86,6 +86,7 @@ pub struct Agent<P: Platform> {
     local_networks: LocalNetworks,
     overlapping: Vec<(usize, IpNet)>,
     exit_choice: ExitNodeChoice,
+    os: Os,
 }
 
 impl<P: Platform> Agent<P> {
@@ -98,7 +99,8 @@ impl<P: Platform> Agent<P> {
     ) -> Result<Self, ConfigError> {
         let settings = mesh_settings(&config)?;
         let lighthouses = lighthouses(&config);
-        let infos = infos(&config, &settings);
+        let os = platform.os();
+        let infos = infos(&config, &settings, &os);
         Ok(Self {
             config,
             device,
@@ -119,6 +121,7 @@ impl<P: Platform> Agent<P> {
             local_networks: LocalNetworks::default(),
             overlapping: Vec::new(),
             exit_choice: ExitNodeChoice::Config,
+            os,
         })
     }
 
@@ -364,7 +367,7 @@ impl<P: Platform> Agent<P> {
         if rebuild {
             self.shutdown().await;
             self.lighthouses = lighthouses(&self.config);
-            self.infos = infos(&self.config, &self.settings);
+            self.infos = infos(&self.config, &self.settings, &self.os);
         }
 
         self.publish_info();
@@ -563,6 +566,7 @@ impl<P: Platform> Agent<P> {
                 })
                 .collect(),
             key: self.config.private_key.public_key(),
+            os: Some(self.os.clone()),
             observed_endpoints: self.reflexive.clone(),
             nodes: meshes
                 .iter()
@@ -677,7 +681,7 @@ impl<P: Platform> Agent<P> {
     fn publish_info(&self) {
         for (mesh, sender) in self.infos.iter().enumerate() {
             let avoid = self.avoided.get(&mesh).cloned().unwrap_or_default();
-            let info = node_info(&self.config, &self.settings[mesh], avoid);
+            let info = node_info(&self.config, &self.settings[mesh], avoid, &self.os);
             sender.send_if_modified(|current| {
                 let changed = *current != info;
                 *current = info;
@@ -846,14 +850,23 @@ fn dns_meshes(settings: &[MeshSettings]) -> BTreeSet<usize> {
         .collect()
 }
 
-fn infos(config: &ClientSettings, settings: &[MeshSettings]) -> Vec<watch::Sender<NodeInfo>> {
+fn infos(
+    config: &ClientSettings,
+    settings: &[MeshSettings],
+    os: &Os,
+) -> Vec<watch::Sender<NodeInfo>> {
     settings
         .iter()
-        .map(|mesh| watch::channel(node_info(config, mesh, Vec::new())).0)
+        .map(|mesh| watch::channel(node_info(config, mesh, Vec::new(), os)).0)
         .collect()
 }
 
-fn node_info(config: &ClientSettings, mesh: &MeshSettings, avoid: Vec<IpAddr>) -> NodeInfo {
+fn node_info(
+    config: &ClientSettings,
+    mesh: &MeshSettings,
+    avoid: Vec<IpAddr>,
+    os: &Os,
+) -> NodeInfo {
     let hostname = config
         .hostname
         .clone()
@@ -867,5 +880,6 @@ fn node_info(config: &ClientSettings, mesh: &MeshSettings, avoid: Vec<IpAddr>) -
         records: mesh.records.clone(),
         advertise_exit_node: mesh.advertise_exit_node,
         avoid,
+        os: Some(os.clone()),
     }
 }

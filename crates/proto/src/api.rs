@@ -5,7 +5,7 @@ use std::time::Duration;
 use ipnet::Ipv6Net;
 use serde::{Deserialize, Serialize};
 
-use crate::{DnsName, DnsRecord, NodeId};
+use crate::{DnsName, DnsRecord, NodeId, Os};
 
 pub const CONTROL_PREFIX: Ipv6Net = Ipv6Net::new_assert(
     Ipv6Addr::new(0xfd63, 0x6f6d, 0x7061, 0x7373, 0, 0, 0, 0),
@@ -39,6 +39,8 @@ pub struct NodeInfo {
     pub advertise_exit_node: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid: Vec<IpAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<Os>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

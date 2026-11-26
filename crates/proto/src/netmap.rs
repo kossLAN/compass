@@ -6,7 +6,7 @@ use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use sha2::{Digest as _, Sha256};
 
-use crate::{CONTROL_PREFIX, DnsName, DnsRecord, PublicKey};
+use crate::{CONTROL_PREFIX, DnsName, DnsRecord, Os, PublicKey};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -201,6 +201,8 @@ pub struct Peer {
     pub online: bool,
     pub records: Vec<DnsRecord>,
     pub exit_node: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<Os>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
