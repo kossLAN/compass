@@ -16,11 +16,12 @@ use sansio::Protocol as _;
 use super::IceEvent;
 use super::candidate::to_rtc;
 
-const KEEPALIVE: Duration = Duration::from_secs(4);
-const DISCONNECTED_TIMEOUT: Duration = Duration::from_secs(6);
-const FAILED_TIMEOUT: Duration = Duration::from_secs(6);
+const KEEPALIVE: Duration = Duration::from_secs(3);
+const DISCONNECTED_TIMEOUT: Duration = Duration::from_millis(6500);
+const FAILED_TIMEOUT: Duration = Duration::from_secs(15);
 const FIRST_RETRY: Duration = Duration::from_millis(800);
 const MAX_RETRY: Duration = Duration::from_secs(60);
+const STABLE: Duration = Duration::from_secs(60);
 const UFRAG_LEN: usize = 16;
 const PWD_LEN: usize = 32;
 
@@ -31,7 +32,7 @@ pub struct PeerIce {
     local: IceSession,
     remote_session: Option<u64>,
     agent: Option<Agent>,
-    connected: bool,
+    connected_since: Option<Instant>,
     path: Option<SocketAddr>,
     next_offer: Option<Instant>,
     retry: Duration,
@@ -46,7 +47,7 @@ impl PeerIce {
             local: new_session(),
             remote_session: None,
             agent: None,
-            connected: false,
+            connected_since: None,
             path: None,
             next_offer: None,
             retry: FIRST_RETRY,
@@ -114,7 +115,7 @@ impl PeerIce {
 
         if self.remote_session != Some(remote.id) {
             self.agent = None;
-            self.connected = false;
+            self.disconnect(now);
             change = self.set_path(None);
             self.start(remote, candidates, remote_candidates, crypto, now)?;
         }
@@ -133,24 +134,25 @@ impl PeerIce {
             Event::ConnectionStateChange(
                 ConnectionState::Connected | ConnectionState::Completed,
             ) => {
-                self.connected = true;
-                self.retry = FIRST_RETRY;
+                self.connected_since.get_or_insert(now);
                 let remote = self.agent.as_ref()?.get_selected_candidate_pair()?.1.addr();
                 self.set_path(Some(remote))
             },
-            Event::SelectedCandidatePairChange(_, remote) if self.connected => {
+            Event::SelectedCandidatePairChange(_, remote) if self.path.is_some() => {
                 self.set_path(Some(remote.addr()))
             },
-            Event::ConnectionStateChange(
-                ConnectionState::Disconnected | ConnectionState::Failed | ConnectionState::Closed,
-            ) => self.fail(now),
+            // the agent keeps checking the pair and reports connected again if it recovers
+            Event::ConnectionStateChange(ConnectionState::Disconnected) => self.set_path(None),
+            Event::ConnectionStateChange(ConnectionState::Failed | ConnectionState::Closed) => {
+                self.fail(now)
+            },
             _ => None,
         }
     }
 
     pub fn fail(&mut self, now: Instant) -> Option<IceEvent> {
         self.agent = None;
-        self.connected = false;
+        self.disconnect(now);
         self.remote_session = None;
         self.local = new_session();
         self.next_offer = self.online.then(|| now + self.retry);
@@ -163,6 +165,18 @@ impl PeerIce {
         self.retry = FIRST_RETRY;
         self.next_offer = self.online.then_some(now);
         change
+    }
+
+    fn disconnect(&mut self, now: Instant) {
+        // Only a connection that held resets the backoff, so a path that keeps dropping
+        // soon after connecting is retried less and less often instead of flapping
+        if self
+            .connected_since
+            .take()
+            .is_some_and(|since| now.duration_since(since) >= STABLE)
+        {
+            self.retry = FIRST_RETRY;
+        }
     }
 
     fn start(

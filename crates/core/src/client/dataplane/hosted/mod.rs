@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use compass_net::{AsyncDevice, NetError, Protect, Stun, Tun, UserspaceDevice};
-use compass_proto::{DnsName, Os, PrivateKey, PublicKey};
+use compass_proto::{DnsName, Os, PrivateKey};
 use ipnet::IpNet;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -181,18 +181,13 @@ impl Hosted {
 
 #[async_trait::async_trait]
 impl Backend for Hosted {
-    async fn apply(
-        &mut self,
-        plan: &Plan,
-        names: Option<Names<'_>>,
-        rehandshake: &[PublicKey],
-    ) -> Result<(), DataplaneError> {
+    async fn apply(&mut self, plan: &Plan, names: Option<Names<'_>>) -> Result<(), DataplaneError> {
         if let Some(names) = names {
             self.resolve(names);
         }
 
         self.device.filter_inbound(plan.mesh_rules());
-        let ops = plan.peer_ops(&self.device.state(), rehandshake);
+        let ops = plan.peer_ops(&self.device.state());
         self.device.apply(&ops);
         self.establish(self.shape(plan)).await
     }

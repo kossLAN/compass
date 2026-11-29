@@ -129,22 +129,8 @@ impl Plan {
             .collect()
     }
 
-    fn peer_ops(&self, actual: &DeviceState, rehandshake: &[PublicKey]) -> Vec<PeerOp> {
-        let desired = self.peer_specs();
-        let mut ops: Vec<PeerOp> = plan_peers(&desired, actual)
-            .into_iter()
-            .filter(|op| !matches!(op, PeerOp::Upsert(spec) if rehandshake.contains(&spec.key)))
-            .collect();
-
-        for spec in desired
-            .iter()
-            .filter(|spec| rehandshake.contains(&spec.key))
-        {
-            ops.push(PeerOp::Remove(spec.key));
-            ops.push(PeerOp::Upsert(spec.clone()));
-        }
-
-        ops
+    fn peer_ops(&self, actual: &DeviceState) -> Vec<PeerOp> {
+        plan_peers(&self.peer_specs(), actual)
     }
 
     pub fn mesh_rules(&self) -> Vec<MeshRules> {
@@ -208,12 +194,7 @@ impl From<DeviceState> for Stats {
 
 #[async_trait::async_trait]
 pub trait Backend: Send + Sync {
-    async fn apply(
-        &mut self,
-        plan: &Plan,
-        names: Option<Names<'_>>,
-        rehandshake: &[PublicKey],
-    ) -> Result<(), DataplaneError>;
+    async fn apply(&mut self, plan: &Plan, names: Option<Names<'_>>) -> Result<(), DataplaneError>;
 
     async fn stats(&mut self) -> Result<Stats, DataplaneError>;
 

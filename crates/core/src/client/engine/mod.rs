@@ -18,7 +18,7 @@ use crate::client::dataplane::{
     Backend, DataplaneError, Names, Path, Plan, Platform, Readiness, Stats,
 };
 use crate::client::dns;
-use crate::client::ice::{self, IceEvent, IceHandle, IcePeer};
+use crate::client::ice::{IceEvent, IceHandle, IcePeer};
 use crate::client::meshes::Mesh;
 use crate::client::relay::Relay;
 
@@ -245,7 +245,7 @@ impl Engine {
             meshes: &meshes,
             lighthouses: &lighthouses,
         });
-        self.sync(names, &[]).await
+        self.sync(names).await
     }
 
     fn plan(&self) -> Plan {
@@ -269,11 +269,7 @@ impl Engine {
         })
     }
 
-    async fn sync(
-        &mut self,
-        names: Option<Names<'_>>,
-        rehandshake: &[PublicKey],
-    ) -> Result<(), DataplaneError> {
+    async fn sync(&mut self, names: Option<Names<'_>>) -> Result<(), DataplaneError> {
         let plan = self.plan();
         self.synced_at = Some(Instant::now());
         self.ice.set_hubs(
@@ -284,7 +280,7 @@ impl Engine {
         );
         self.relay
             .set_routes(plan.peers.iter().map(|peer| (peer.id, peer.relay)));
-        self.backend.apply(&plan, names, rehandshake).await?;
+        self.backend.apply(&plan, names).await?;
         self.applied = Some(plan);
         Ok(())
     }
@@ -313,7 +309,7 @@ impl Engine {
         let due = self.synced_at.is_none_or(|at| at.elapsed() >= RESYNC);
 
         if due || self.applied.as_ref() != Some(&self.plan()) {
-            self.sync(None, &[]).await?;
+            self.sync(None).await?;
         }
 
         Ok(())
@@ -324,7 +320,7 @@ impl Engine {
         exit_node: Option<ExitNode>,
     ) -> Result<(), DataplaneError> {
         self.exit_node = exit_node;
-        self.sync(None, &[]).await
+        self.sync(None).await
     }
 
     pub fn exit_node_active(&self) -> bool {
@@ -339,7 +335,7 @@ impl Engine {
         local_networks: Vec<IpNet>,
     ) -> Result<(), DataplaneError> {
         self.ice.set_local_networks(local_networks);
-        self.sync(None, &[]).await
+        self.sync(None).await
     }
 
     pub fn signal(&self, from: NodeId, message: SignalMessage) {
@@ -362,13 +358,7 @@ impl Engine {
             return Ok(());
         }
 
-        let rehandshake = if ice::controls(&self.own_key, &key) && self.direct.contains_key(&key) {
-            vec![key]
-        } else {
-            Vec::new()
-        };
-
-        self.sync(None, &rehandshake).await
+        self.sync(None).await
     }
 
     pub async fn teardown(&mut self) {

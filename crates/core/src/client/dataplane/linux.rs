@@ -7,7 +7,7 @@ use compass_net::{
     Dataplane, DeviceSpec, Firewall, LocalAddress, NetError, NodeRules, RouteSpec, RuleSpec, Stun,
     Wireguard,
 };
-use compass_proto::{Os, PrivateKey, PublicKey};
+use compass_proto::{Os, PrivateKey};
 use ipnet::IpNet;
 
 use super::{
@@ -115,13 +115,9 @@ impl Linux {
         }
     }
 
-    async fn sync_peers(
-        &mut self,
-        plan: &Plan,
-        rehandshake: &[PublicKey],
-    ) -> Result<(), DataplaneError> {
+    async fn sync_peers(&mut self, plan: &Plan) -> Result<(), DataplaneError> {
         let actual = self.wireguard.state().await?;
-        let ops = plan.peer_ops(&actual, rehandshake);
+        let ops = plan.peer_ops(&actual);
         Ok(self.wireguard.apply(&ops).await?)
     }
 
@@ -179,17 +175,12 @@ impl Linux {
 
 #[async_trait::async_trait]
 impl Backend for Linux {
-    async fn apply(
-        &mut self,
-        plan: &Plan,
-        names: Option<Names<'_>>,
-        rehandshake: &[PublicKey],
-    ) -> Result<(), DataplaneError> {
+    async fn apply(&mut self, plan: &Plan, names: Option<Names<'_>>) -> Result<(), DataplaneError> {
         self.firewall
             .apply(&plan.firewall(self.interface.clone()))
             .await?;
         self.wireguard.ensure(plan.mtu, &plan.addresses()).await?;
-        self.sync_peers(plan, rehandshake).await?;
+        self.sync_peers(plan).await?;
         self.dataplane.sync_routes(&self.routes(plan)).await?;
         self.dataplane.sync_rules(&plan.exit_rules()).await?;
 
