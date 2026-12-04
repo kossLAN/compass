@@ -1,11 +1,14 @@
 use std::io::{self, IoSliceMut};
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::{AsFd as _, AsRawFd as _};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nix::errno::Errno;
-use nix::sys::socket::{MsgFlags, SockaddrStorage, recvmsg};
+use nix::libc;
+use nix::sys::socket::{
+    ControlMessageOwned, MsgFlags, RecvMsg, SockaddrStorage, recvmsg, setsockopt, sockopt,
+};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::Interest;
 use tokio::net::UdpSocket;
@@ -23,28 +26,20 @@ const SOCKET_BUFFER: usize = 7 << 20;
 
 pub struct Sockets {
     port: u16,
-    protect: Option<Arc<dyn Protect>>,
     v4: Arc<UdpSocket>,
     v6: Option<Arc<UdpSocket>>,
     gso: AtomicBool,
 }
 
 impl Sockets {
-    pub fn bind(port: u16, protect: Option<Arc<dyn Protect>>) -> io::Result<Self> {
-        let v4 = bind(
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)),
-            protect.as_deref(),
-        )?;
-        let v6 = bind(
-            SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)),
-            protect.as_deref(),
-        )
-        .inspect_err(|error| tracing::debug!(%error, "no IPv6 WireGuard socket"))
-        .ok();
+    pub fn bind(port: u16, protect: Option<&dyn Protect>) -> io::Result<Self> {
+        let v4 = bind(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)), protect)?;
+        let v6 = bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)), protect)
+            .inspect_err(|error| tracing::debug!(%error, "no IPv6 WireGuard socket"))
+            .ok();
 
         Ok(Self {
             port,
-            protect,
             gso: AtomicBool::new(offload::supports_gso(&v4)),
             v4: Arc::new(v4),
             v6: v6.map(Arc::new),
@@ -53,10 +48,6 @@ impl Sockets {
 
     pub const fn port(&self) -> u16 {
         self.port
-    }
-
-    pub fn protect(&self) -> Option<&dyn Protect> {
-        self.protect.as_deref()
     }
 
     pub fn receivers(&self) -> impl Iterator<Item = Arc<UdpSocket>> {
@@ -215,12 +206,13 @@ impl<'a> Iterator for Groups<'a> {
 
 pub struct Received {
     pub source: SocketAddr,
+    pub destination: Option<IpAddr>,
     pub len: usize,
     pub stride: usize,
 }
 
 pub fn control_buffer() -> Vec<u8> {
-    nix::cmsg_space!(i32)
+    nix::cmsg_space!(i32, libc::in6_pktinfo)
 }
 
 pub async fn recv(
@@ -248,11 +240,24 @@ pub async fn recv(
 
             Ok(Received {
                 source,
+                destination: destination(&message),
                 len: message.bytes,
                 stride,
             })
         })
         .await
+}
+
+fn destination(message: &RecvMsg<'_, '_, SockaddrStorage>) -> Option<IpAddr> {
+    message.cmsgs().ok()?.find_map(|cmsg| match cmsg {
+        ControlMessageOwned::Ipv4PacketInfo(info) => Some(IpAddr::V4(Ipv4Addr::from(
+            u32::from_be(info.ipi_addr.s_addr),
+        ))),
+        ControlMessageOwned::Ipv6PacketInfo(info) => {
+            Some(IpAddr::V6(Ipv6Addr::from(info.ipi6_addr.s6_addr)))
+        },
+        _ => None,
+    })
 }
 
 fn bind(address: SocketAddr, protect: Option<&dyn Protect>) -> io::Result<UdpSocket> {
@@ -264,14 +269,23 @@ fn bind(address: SocketAddr, protect: Option<&dyn Protect>) -> io::Result<UdpSoc
 
     if address.is_ipv6() {
         socket.set_only_v6(true)?;
+        setsockopt(&socket, sockopt::Ipv6RecvPacketInfo, &true)?;
+    } else {
+        setsockopt(&socket, sockopt::Ipv4PacketInfo, &true)?;
     }
 
     if let Some(protect) = protect {
         protect.protect(socket.as_fd())?;
     }
 
-    socket.set_recv_buffer_size(SOCKET_BUFFER)?;
-    socket.set_send_buffer_size(SOCKET_BUFFER)?;
+    // the forced sizes get past the sysctl limits when running with CAP_NET_ADMIN
+    if setsockopt(&socket, sockopt::RcvBufForce, &SOCKET_BUFFER).is_err() {
+        socket.set_recv_buffer_size(SOCKET_BUFFER)?;
+    }
+
+    if setsockopt(&socket, sockopt::SndBufForce, &SOCKET_BUFFER).is_err() {
+        socket.set_send_buffer_size(SOCKET_BUFFER)?;
+    }
     socket.set_nonblocking(true)?;
     socket.bind(&address.into())?;
 

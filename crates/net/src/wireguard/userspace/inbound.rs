@@ -9,7 +9,7 @@ use tokio::net::UdpSocket;
 
 use super::offload::Writes;
 use super::table::{Peer, Table};
-use super::udp::{self, Batch, MAX_DATAGRAM};
+use super::udp::{self, Batch, MAX_DATAGRAM, Received};
 use super::{COOKIE_REPLY_LEN, Shared};
 use crate::stun::is_stun;
 
@@ -32,7 +32,7 @@ pub async fn run(shared: Arc<Shared>, socket: Arc<UdpSocket>) -> io::Result<()> 
         let datagrams = buffer[..received.len].chunks(received.stride);
         let count = receive(
             &shared,
-            received.source,
+            &received,
             datagrams,
             offset,
             &mut packets,
@@ -53,18 +53,19 @@ pub async fn run(shared: Arc<Shared>, socket: Arc<UdpSocket>) -> io::Result<()> 
 
 fn receive<'a>(
     shared: &Shared,
-    source: SocketAddr,
+    received: &Received,
     datagrams: impl Iterator<Item = &'a [u8]>,
     offset: usize,
     packets: &mut Vec<Vec<u8>>,
     batch: &mut Batch,
 ) -> usize {
     let table = shared.table.load();
+    let source = received.source;
     let mut count = 0;
 
     for datagram in datagrams {
         if is_stun(datagram) {
-            shared.deliver_stun(source, datagram);
+            shared.deliver_stun(received, datagram);
             continue;
         }
 

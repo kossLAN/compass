@@ -30,8 +30,8 @@ use tokio::time::MissedTickBehavior;
 
 use self::filter::Filter;
 use self::table::{Entry, Peer, Table};
-use self::udp::{Batch, Sockets};
-use crate::stun::{Datagram, local_address_for};
+use self::udp::{Batch, Received, Sockets};
+use crate::stun::Datagram;
 use crate::{DeviceState, MeshRules, NetError, PeerOp, PeerSpec, PeerState, Protect};
 
 const INDEX_MASK: u32 = (1 << 24) - 1;
@@ -61,14 +61,14 @@ struct Shared {
 }
 
 impl Shared {
-    fn deliver_stun(&self, remote: SocketAddr, payload: &[u8]) {
-        let local = match local_address_for(remote, self.sockets.protect()) {
-            Ok(local) => local,
-            Err(error) => {
-                tracing::debug!(%remote, %error, "no local address for a STUN datagram");
-                return;
-            },
+    fn deliver_stun(&self, received: &Received, payload: &[u8]) {
+        let remote = received.source;
+
+        let Some(local) = received.destination else {
+            tracing::debug!(%remote, "a STUN datagram arrived without its destination address");
+            return;
         };
+
         let datagram = Datagram {
             local: SocketAddr::new(local, self.sockets.port()),
             remote,
@@ -132,7 +132,7 @@ impl UserspaceDevice {
         protect: Option<Arc<dyn Protect>>,
         intercept: Option<Arc<dyn Intercept>>,
     ) -> Result<Self, NetError> {
-        let sockets = Sockets::bind(listen_port, protect).map_err(NetError::Bind)?;
+        let sockets = Sockets::bind(listen_port, protect.as_deref()).map_err(NetError::Bind)?;
         let secret = StaticSecret::from(*key.to_bytes());
         let public = X25519PublicKey::from(&secret);
         let (stun, received) = mpsc::channel(STUN_QUEUE);
@@ -205,21 +205,26 @@ impl UserspaceDevice {
     }
 
     pub fn apply(&mut self, ops: &[PeerOp]) {
-        if ops.is_empty() {
-            return;
-        }
-
-        let mut entries = self.shared.table.load().entries().clone();
+        let table = self.shared.table.load_full();
+        let mut changed = None;
         let mut keepalives = Vec::new();
 
         for op in ops {
             match op {
+                PeerOp::Move { key, endpoint } => {
+                    if let Some(peer) = table.by_key(key) {
+                        peer.session().endpoint = Some(*endpoint);
+                    }
+                },
                 PeerOp::Remove(key) => {
-                    entries.remove(key);
+                    changed
+                        .get_or_insert_with(|| table.entries().clone())
+                        .remove(key);
                 },
                 PeerOp::Upsert(spec) => {
+                    let entries = changed.get_or_insert_with(|| table.entries().clone());
                     let (peer, keepalive) = entries.get(&spec.key).map_or_else(
-                        || (self.create(&entries, spec), spec.keepalive > 0),
+                        || (self.create(entries, spec), spec.keepalive > 0),
                         |entry| (Arc::clone(&entry.peer), entry.peer.update(spec)),
                     );
 
@@ -238,7 +243,9 @@ impl UserspaceDevice {
             }
         }
 
-        self.shared.table.store(Arc::new(Table::new(entries)));
+        if let Some(entries) = changed {
+            self.shared.table.store(Arc::new(Table::new(entries)));
+        }
 
         for peer in &keepalives {
             self.shared.send_keepalive(peer);

@@ -42,6 +42,10 @@ pub struct PeerSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerOp {
     Upsert(PeerSpec),
+    Move {
+        key: PublicKey,
+        endpoint: SocketAddr,
+    },
     Remove(PublicKey),
 }
 

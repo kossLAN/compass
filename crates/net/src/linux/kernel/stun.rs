@@ -9,8 +9,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use socket2::{Domain, Protocol, SockFilter, Socket, Type};
 use tokio::net::UdpSocket;
 
-use crate::Fwmark;
-use crate::stun::{Datagram, MAGIC_COOKIE, local_address_for};
+use crate::stun::{Datagram, MAGIC_COOKIE};
 
 const UDP_HEADER_LEN: usize = 8;
 const UDP_PROTOCOL: u32 = 17;
@@ -93,7 +92,18 @@ impl KernelStun {
     }
 
     fn source_for(&self, destination: SocketAddr) -> io::Result<IpAddr> {
-        local_address_for(destination, Some(&Fwmark(self.mark)))
+        let probe = Socket::new(
+            Domain::for_address(destination),
+            Type::DGRAM,
+            Some(Protocol::UDP),
+        )?;
+        probe.set_mark(self.mark)?;
+        probe.connect(&destination.into())?;
+        probe
+            .local_addr()?
+            .as_socket()
+            .map(|local| local.ip())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::AddrNotAvailable))
     }
 }
 

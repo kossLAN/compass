@@ -125,6 +125,10 @@ impl Genetlink {
 fn peer_update(op: &PeerOp) -> WireguardPeer {
     match op {
         PeerOp::Upsert(spec) => upsert(spec),
+        PeerOp::Move { key, endpoint } => WireguardPeer(vec![
+            WireguardPeerAttribute::PublicKey(key.to_bytes()),
+            WireguardPeerAttribute::Endpoint(*endpoint),
+        ]),
         PeerOp::Remove(key) => WireguardPeer(vec![
             WireguardPeerAttribute::PublicKey(key.to_bytes()),
             WireguardPeerAttribute::Flags(WireguardPeerFlags::RemoveMe),
