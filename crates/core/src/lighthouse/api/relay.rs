@@ -6,18 +6,16 @@ use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use bytes::Bytes;
-use compass_proto::{
-    MAX_RELAY_FRAME, NodeId, RELAY_KEEPALIVE, RELAY_PROTOCOL, RELAY_TIMEOUT, RelayFrame,
-};
-use futures_util::{SinkExt as _, StreamExt as _};
+use compass_proto::{NodeId, RELAY_KEEPALIVE, RELAY_PROTOCOL, RELAY_TIMEOUT, RelayFrame};
+use futures_util::StreamExt as _;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
+use tokio::io::AsyncRead;
 use tokio::sync::mpsc;
-use tokio::time::Instant;
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
 
 use super::auth::authenticate;
 use super::{ApiError, AppState};
+use crate::link;
 
 const QUEUE: usize = 256;
 
@@ -102,60 +100,58 @@ async fn serve(state: AppState, id: NodeId, upgrade: OnUpgrade) {
         },
     };
 
-    let codec = LengthDelimitedCodec::builder()
-        .max_frame_length(MAX_RELAY_FRAME)
-        .new_codec();
-    let mut connection = Framed::new(stream, codec);
-    let (generation, mut outgoing) = state.relays.attach(id);
+    let (mut reader, writer) = link::split(stream);
+    let (generation, outgoing) = state.relays.attach(id);
     let mut worlds = state.registry.subscribe();
     let mut keepalive = tokio::time::interval(RELAY_KEEPALIVE);
-    let mut deadline = Instant::now() + RELAY_TIMEOUT;
+    let sending = link::send(writer, outgoing);
+    let receiving = receive(&state, id, &mut reader);
+    tokio::pin!(sending, receiving);
     tracing::debug!(node = %id, "relay connected");
 
     let reason = loop {
         tokio::select! {
             () = state.cancel.cancelled() => break "the lighthouse is shutting down",
-            () = tokio::time::sleep_until(deadline) => break "the node stopped answering",
             changed = worlds.changed() => {
                 if changed.is_err() || !worlds.borrow_and_update().lists(id) {
                     break "the node is no longer listed";
                 }
             },
-            frame = outgoing.recv() => {
-                let Some(frame) = frame else {
-                    break "the node opened another relay connection";
+            sent = &mut sending => {
+                break match sent {
+                    Ok(()) => "the node opened another relay connection",
+                    Err(_) => "the connection failed",
                 };
-
-                if connection.send(frame).await.is_err() {
-                    break "the connection failed";
-                }
             },
-            _ = keepalive.tick() => {
-                if connection.send(RelayFrame::Keepalive.encode()).await.is_err() {
-                    break "the connection failed";
-                }
-            },
-            received = connection.next() => {
-                let Some(Ok(frame)) = received else {
-                    break "the node closed the connection";
-                };
-
-                deadline = Instant::now() + RELAY_TIMEOUT;
-
-                match RelayFrame::decode(frame) {
-                    Some(RelayFrame::Packet { peer, payload }) => {
-                        if worlds.borrow().sees(id, peer) {
-                            let frame = RelayFrame::Packet { peer: id, payload }.encode();
-                            state.relays.forward(peer, frame);
-                        }
-                    },
-                    Some(RelayFrame::Keepalive) => state.registry.touch(id),
-                    None => break "the node sent an invalid frame",
-                }
-            },
+            reason = &mut receiving => break reason,
+            _ = keepalive.tick() => state.relays.forward(id, RelayFrame::Keepalive.encode()),
         }
     };
 
     state.relays.detach(id, generation);
     tracing::debug!(node = %id, reason, "relay disconnected");
+}
+
+async fn receive<S>(state: &AppState, id: NodeId, reader: &mut link::Reader<S>) -> &'static str
+where
+    S: AsyncRead,
+{
+    loop {
+        let frame = match tokio::time::timeout(RELAY_TIMEOUT, reader.next()).await {
+            Ok(Some(Ok(frame))) => frame,
+            Ok(_) => return "the node closed the connection",
+            Err(_) => return "the node stopped answering",
+        };
+
+        match RelayFrame::decode(frame) {
+            Some(RelayFrame::Packet { peer, payload }) => {
+                if state.registry.sees(id, peer) {
+                    let frame = RelayFrame::Packet { peer: id, payload }.encode();
+                    state.relays.forward(peer, frame);
+                }
+            },
+            Some(RelayFrame::Keepalive) => state.registry.touch(id),
+            None => return "the node sent an invalid frame",
+        }
+    }
 }

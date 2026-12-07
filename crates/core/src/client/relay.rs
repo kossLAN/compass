@@ -6,16 +6,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
-use compass_proto::{
-    MAX_RELAY_FRAME, MAX_RELAY_PAYLOAD, NodeId, RELAY_KEEPALIVE, RELAY_TIMEOUT, RelayFrame,
-};
-use futures_util::{SinkExt as _, StreamExt as _};
+use compass_proto::{MAX_RELAY_PAYLOAD, NodeId, RELAY_KEEPALIVE, RELAY_TIMEOUT, RelayFrame};
+use futures_util::StreamExt as _;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tokio::time::Instant;
-use tokio_util::codec::{Framed, LengthDelimitedCodec};
+
+use crate::link;
 
 const QUEUE: usize = 256;
 const READ_RETRY: Duration = Duration::from_millis(100);
@@ -134,59 +132,59 @@ impl Relay {
 
     pub async fn run<S>(&self, lighthouse: usize, stream: S) -> io::Error
     where
-        S: AsyncRead + AsyncWrite + Unpin,
+        S: AsyncRead + AsyncWrite + Send + 'static,
     {
-        let codec = LengthDelimitedCodec::builder()
-            .max_frame_length(MAX_RELAY_FRAME)
-            .new_codec();
-        let mut connection = Framed::new(stream, codec);
-        let (_attachment, mut outgoing) = self.attach(lighthouse);
+        let (mut reader, writer) = link::split(stream);
+        let (_attachment, outgoing) = self.attach(lighthouse);
         let mut keepalive = tokio::time::interval(RELAY_KEEPALIVE);
-        let mut deadline = Instant::now() + RELAY_TIMEOUT;
+        let sending = link::send(writer, outgoing);
+        let receiving = self.receive(&mut reader);
+        tokio::pin!(sending, receiving);
 
         loop {
             tokio::select! {
-                () = tokio::time::sleep_until(deadline) => {
-                    return io::Error::new(io::ErrorKind::TimedOut, "the lighthouse stopped answering");
-                },
-                frame = outgoing.recv() => {
-                    let Some(frame) = frame else {
-                        return io::Error::other("another relay connection replaced this one");
+                sent = &mut sending => {
+                    return match sent {
+                        Ok(()) => io::Error::other("another relay connection replaced this one"),
+                        Err(error) => error,
                     };
-
-                    if let Err(error) = connection.send(frame).await {
-                        return error;
-                    }
                 },
-                _ = keepalive.tick() => {
-                    if let Err(error) = connection.send(RelayFrame::Keepalive.encode()).await {
-                        return error;
-                    }
+                error = &mut receiving => return error,
+                _ = keepalive.tick() => self.enqueue(lighthouse, RelayFrame::Keepalive.encode()),
+            }
+        }
+    }
+
+    async fn receive<S>(&self, reader: &mut link::Reader<S>) -> io::Error
+    where
+        S: AsyncRead,
+    {
+        loop {
+            let frame = match tokio::time::timeout(RELAY_TIMEOUT, reader.next()).await {
+                Ok(Some(Ok(frame))) => frame,
+                Ok(Some(Err(error))) => return error,
+                Ok(None) => {
+                    return io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "the lighthouse closed the connection",
+                    );
                 },
-                received = connection.next() => {
-                    let frame = match received {
-                        Some(Ok(frame)) => frame,
-                        Some(Err(error)) => return error,
-                        None => {
-                            return io::Error::new(
-                                io::ErrorKind::UnexpectedEof,
-                                "the lighthouse closed the connection",
-                            );
-                        },
-                    };
+                Err(_) => {
+                    return io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "the lighthouse stopped answering",
+                    );
+                },
+            };
 
-                    deadline = Instant::now() + RELAY_TIMEOUT;
-
-                    match RelayFrame::decode(frame) {
-                        Some(RelayFrame::Packet { peer, payload }) => self.deliver(peer, &payload),
-                        Some(RelayFrame::Keepalive) => {},
-                        None => {
-                            return io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "the lighthouse sent an invalid frame",
-                            );
-                        },
-                    }
+            match RelayFrame::decode(frame) {
+                Some(RelayFrame::Packet { peer, payload }) => self.deliver(peer, &payload),
+                Some(RelayFrame::Keepalive) => {},
+                None => {
+                    return io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "the lighthouse sent an invalid frame",
+                    );
                 },
             }
         }
@@ -205,17 +203,18 @@ impl Relay {
     }
 
     fn send(&self, peer: NodeId, payload: Bytes) {
-        let Some(lighthouse) = lock(&self.proxies)
+        let lighthouse = lock(&self.proxies)
             .get(&peer)
-            .and_then(|proxy| proxy.lighthouse)
-        else {
-            return;
-        };
+            .and_then(|proxy| proxy.lighthouse);
 
+        if let Some(lighthouse) = lighthouse {
+            self.enqueue(lighthouse, RelayFrame::Packet { peer, payload }.encode());
+        }
+    }
+
+    fn enqueue(&self, lighthouse: usize, frame: Bytes) {
         if let Some(link) = lock(&self.links).get(&lighthouse) {
-            let _ = link
-                .frames
-                .try_send(RelayFrame::Packet { peer, payload }.encode());
+            let _ = link.frames.try_send(frame);
         }
     }
 

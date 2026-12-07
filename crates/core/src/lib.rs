@@ -2,6 +2,7 @@ mod binding;
 pub mod client;
 #[cfg(feature = "linux")]
 pub mod lighthouse;
+mod link;
 
 #[cfg(feature = "linux")]
 pub use self::client::LinuxPlatform;
