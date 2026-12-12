@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use compass_proto::{ErrorCode, LONG_POLL, NodeId, NodeInfo, SignalBatch, SignalEnvelope};
+use compass_proto::{LONG_POLL, NodeId, NodeInfo};
 use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
@@ -22,7 +22,6 @@ use self::auth::Authenticated;
 pub use self::error::ApiError;
 use self::relay::Relays;
 use crate::lighthouse::actor::RegistryHandle;
-use crate::lighthouse::signal::Mailboxes;
 
 const MAX_BODY: usize = 64 * 1024;
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(60);
@@ -36,7 +35,6 @@ pub struct AppState {
     registry: RegistryHandle,
     announcements: Arc<DefaultKeyedRateLimiter<NodeId>>,
     signals: Arc<DefaultKeyedRateLimiter<NodeId>>,
-    mailboxes: Arc<Mailboxes>,
     relays: Arc<Relays>,
     cancel: CancellationToken,
     tasks: TaskTracker,
@@ -48,7 +46,6 @@ impl AppState {
             registry,
             announcements: limiter(ANNOUNCEMENTS_PER_MINUTE, ANNOUNCEMENT_BURST),
             signals: limiter(SIGNALS_PER_MINUTE, SIGNAL_BURST),
-            mailboxes: Arc::default(),
             relays: Arc::default(),
             cancel,
             tasks,
@@ -76,7 +73,6 @@ pub async fn maintain(state: AppState, cancel: CancellationToken) {
 
         state.announcements.retain_recent();
         state.signals.retain_recent();
-        state.mailboxes.sweep();
     }
 }
 
@@ -85,7 +81,6 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/netmap", get(netmap))
         .route("/v1/announce", post(announce))
-        .route("/v1/signal", get(receive_signals).post(send_signal))
         .route("/v1/relay", get(relay::accept))
         .layer(DefaultBodyLimit::max(MAX_BODY))
         .with_state(state)
@@ -136,58 +131,4 @@ async fn announce(
 
     state.registry.announce(id, info).await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-async fn send_signal(
-    State(state): State<AppState>,
-    Authenticated(from): Authenticated,
-    Json(envelope): Json<SignalEnvelope>,
-) -> Result<StatusCode, ApiError> {
-    if state.signals.check_key(&from).is_err() {
-        return Err(ApiError::rate_limited("too many signals"));
-    }
-
-    envelope
-        .message
-        .session()
-        .check()
-        .map_err(|error| ApiError::bad_request(error.to_string()))?;
-
-    if !state.registry.sees(from, envelope.to) {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            ErrorCode::UnknownPeer,
-            format!("node {} is not a peer", envelope.to),
-        ));
-    }
-
-    state.mailboxes.push(envelope.to, from, envelope.message);
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn receive_signals(
-    State(state): State<AppState>,
-    Authenticated(id): Authenticated,
-) -> Json<SignalBatch> {
-    let mut pushed = state.mailboxes.subscribe(id);
-    let deadline = tokio::time::Instant::now() + LONG_POLL;
-
-    loop {
-        let messages = state.mailboxes.take(id);
-
-        if !messages.is_empty() {
-            return Json(SignalBatch { messages });
-        }
-
-        tokio::select! {
-            changed = pushed.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-            },
-            () = tokio::time::sleep_until(deadline) => break,
-        }
-    }
-
-    Json(SignalBatch::default())
 }

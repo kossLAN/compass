@@ -6,7 +6,9 @@ use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use bytes::Bytes;
-use compass_proto::{NodeId, RELAY_KEEPALIVE, RELAY_PROTOCOL, RELAY_TIMEOUT, RelayFrame};
+use compass_proto::{
+    NodeId, RELAY_KEEPALIVE, RELAY_PROTOCOL, RELAY_TIMEOUT, RelayFrame, SignalMessage,
+};
 use futures_util::StreamExt as _;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
@@ -150,8 +152,38 @@ where
                     state.relays.forward(peer, frame);
                 }
             },
+            Some(RelayFrame::Signal { peer, message }) => {
+                if let Err(reason) = check_signal(state, id, peer, &message) {
+                    tracing::debug!(node = %id, %peer, reason, "refused an ICE signal");
+                    continue;
+                }
+
+                let frame = RelayFrame::Signal { peer: id, message }.encode();
+                state.relays.forward(peer, frame);
+            },
             Some(RelayFrame::Keepalive) => state.registry.touch(id),
             None => return "the node sent an invalid frame",
         }
     }
+}
+
+fn check_signal(
+    state: &AppState,
+    from: NodeId,
+    to: NodeId,
+    message: &SignalMessage,
+) -> Result<(), &'static str> {
+    if state.signals.check_key(&from).is_err() {
+        return Err("too many signals");
+    }
+
+    if message.session().check().is_err() {
+        return Err("the signal is invalid");
+    }
+
+    if !state.registry.sees(from, to) {
+        return Err("the nodes are not peers");
+    }
+
+    Ok(())
 }

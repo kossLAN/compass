@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use compass_proto::{ErrorCode, NetMapResponse, NodeId, NodeInfo, SignalEnvelope, SignalMessage};
+use compass_proto::{ErrorCode, NetMapResponse, NodeId, NodeInfo, SignalMessage};
 use tokio::sync::{mpsc, watch};
 
 use crate::client::api::{ApiClient, ApiError};
@@ -35,6 +35,14 @@ impl Emitter {
     async fn send(&self, event: SessionEvent) {
         let _ = self.events.send((self.id, event)).await;
     }
+
+    fn signal(&self, from: NodeId, message: SignalMessage) {
+        let event = SessionEvent::Signal(from, message);
+
+        if self.events.try_send((self.id, event)).is_err() {
+            tracing::debug!(%from, "dropping an ICE signal");
+        }
+    }
 }
 
 impl Session {
@@ -42,7 +50,6 @@ impl Session {
         self,
         id: u64,
         mut info: watch::Receiver<NodeInfo>,
-        mut signals: mpsc::Receiver<SignalEnvelope>,
         events: mpsc::Sender<(u64, SessionEvent)>,
     ) {
         let emit = Emitter { id, events };
@@ -54,9 +61,7 @@ impl Session {
 
             let error = match self.client.announce(&current).await {
                 Ok(()) => {
-                    let error = self
-                        .serve(&mut info, &mut signals, &emit, &mut backoff)
-                        .await;
+                    let error = self.serve(&mut info, &emit, &mut backoff).await;
 
                     if error.code() == Some(ErrorCode::Unannounced) {
                         continue;
@@ -83,16 +88,13 @@ impl Session {
     async fn serve(
         &self,
         info: &mut watch::Receiver<NodeInfo>,
-        signals: &mut mpsc::Receiver<SignalEnvelope>,
         emit: &Emitter,
         backoff: &mut Backoff,
     ) -> ApiError {
         tokio::select! {
             error = follow(&self.client, emit, backoff) => error,
             error = announce_changes(&self.client, info, emit) => error,
-            error = follow_signals(&self.client, emit) => error,
-            error = push_signals(&self.client, signals) => error,
-            error = relay(&self.client, &self.relay, self.lighthouse) => error,
+            error = relay(&self.client, &self.relay, self.lighthouse, emit) => error,
         }
     }
 }
@@ -135,47 +137,12 @@ async fn announce_changes(
     }
 }
 
-async fn follow_signals(client: &ApiClient, emit: &Emitter) -> ApiError {
-    loop {
-        match client.poll_signals().await {
-            Ok(batch) => {
-                for delivery in batch.messages {
-                    emit.send(SessionEvent::Signal(delivery.from, delivery.message))
-                        .await;
-                }
-            },
-            Err(error) => return error,
-        }
-    }
-}
-
-async fn push_signals(
-    client: &ApiClient,
-    signals: &mut mpsc::Receiver<SignalEnvelope>,
-) -> ApiError {
-    loop {
-        let Some(envelope) = signals.recv().await else {
-            return std::future::pending().await;
-        };
-
-        match client.signal(&envelope).await {
-            Ok(()) => {},
-            Err(error)
-                if matches!(
-                    error.code(),
-                    Some(ErrorCode::BadRequest | ErrorCode::RateLimited | ErrorCode::UnknownPeer)
-                ) =>
-            {
-                tracing::debug!(to = %envelope.to, %error, "the lighthouse refused an ICE signal");
-            },
-            Err(error) => return error,
-        }
-    }
-}
-
-async fn relay(client: &ApiClient, relay: &Relay, lighthouse: usize) -> ApiError {
+async fn relay(client: &ApiClient, relay: &Relay, lighthouse: usize, emit: &Emitter) -> ApiError {
     match client.relay().await {
-        Ok(stream) => ApiError::Relay(relay.run(lighthouse, stream).await),
+        Ok(stream) => {
+            let signals = |from, message| emit.signal(from, message);
+            ApiError::Relay(relay.run(lighthouse, stream, signals).await)
+        },
         Err(error) => error,
     }
 }

@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
-use compass_proto::{MAX_RELAY_PAYLOAD, NodeId, RELAY_KEEPALIVE, RELAY_TIMEOUT, RelayFrame};
+use compass_proto::{
+    MAX_RELAY_PAYLOAD, NodeId, RELAY_KEEPALIVE, RELAY_TIMEOUT, RelayFrame, SignalMessage,
+};
 use futures_util::StreamExt as _;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UdpSocket;
@@ -130,15 +132,16 @@ impl Relay {
         lock(&self.links).keys().copied().collect()
     }
 
-    pub async fn run<S>(&self, lighthouse: usize, stream: S) -> io::Error
+    pub async fn run<S, F>(&self, lighthouse: usize, stream: S, signals: F) -> io::Error
     where
         S: AsyncRead + AsyncWrite + Send + 'static,
+        F: Fn(NodeId, SignalMessage),
     {
         let (mut reader, writer) = link::split(stream);
         let (_attachment, outgoing) = self.attach(lighthouse);
         let mut keepalive = tokio::time::interval(RELAY_KEEPALIVE);
         let sending = link::send(writer, outgoing);
-        let receiving = self.receive(&mut reader);
+        let receiving = self.receive(&mut reader, signals);
         tokio::pin!(sending, receiving);
 
         loop {
@@ -150,14 +153,17 @@ impl Relay {
                     };
                 },
                 error = &mut receiving => return error,
-                _ = keepalive.tick() => self.enqueue(lighthouse, RelayFrame::Keepalive.encode()),
+                _ = keepalive.tick() => {
+                    self.enqueue(lighthouse, RelayFrame::Keepalive.encode());
+                },
             }
         }
     }
 
-    async fn receive<S>(&self, reader: &mut link::Reader<S>) -> io::Error
+    async fn receive<S, F>(&self, reader: &mut link::Reader<S>, signals: F) -> io::Error
     where
         S: AsyncRead,
+        F: Fn(NodeId, SignalMessage),
     {
         loop {
             let frame = match tokio::time::timeout(RELAY_TIMEOUT, reader.next()).await {
@@ -179,6 +185,7 @@ impl Relay {
 
             match RelayFrame::decode(frame) {
                 Some(RelayFrame::Packet { peer, payload }) => self.deliver(peer, &payload),
+                Some(RelayFrame::Signal { peer, message }) => signals(peer, message),
                 Some(RelayFrame::Keepalive) => {},
                 None => {
                     return io::Error::new(
@@ -212,10 +219,14 @@ impl Relay {
         }
     }
 
-    fn enqueue(&self, lighthouse: usize, frame: Bytes) {
-        if let Some(link) = lock(&self.links).get(&lighthouse) {
-            let _ = link.frames.try_send(frame);
-        }
+    pub fn signal(&self, lighthouse: usize, peer: NodeId, message: SignalMessage) -> bool {
+        self.enqueue(lighthouse, RelayFrame::Signal { peer, message }.encode())
+    }
+
+    fn enqueue(&self, lighthouse: usize, frame: Bytes) -> bool {
+        lock(&self.links)
+            .get(&lighthouse)
+            .is_some_and(|link| link.frames.try_send(frame).is_ok())
     }
 
     fn deliver(&self, peer: NodeId, payload: &[u8]) {

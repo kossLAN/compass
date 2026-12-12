@@ -51,7 +51,6 @@ pub enum ErrorCode {
     BadRequest,
     AddressesExhausted,
     RateLimited,
-    UnknownPeer,
     Internal,
 }
 

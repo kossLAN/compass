@@ -30,6 +30,5 @@ pub use relay::{
     MAX_RELAY_FRAME, MAX_RELAY_PAYLOAD, RELAY_KEEPALIVE, RELAY_PROTOCOL, RELAY_TIMEOUT, RelayFrame,
 };
 pub use signal::{
-    CandidateKind, IceCandidate, IceSession, MAX_CANDIDATES, SignalBatch, SignalDelivery,
-    SignalEnvelope, SignalError, SignalMessage,
+    CandidateKind, IceCandidate, IceSession, MAX_CANDIDATES, SignalError, SignalMessage,
 };

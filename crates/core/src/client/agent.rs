@@ -5,7 +5,7 @@ use std::sync::Arc;
 use compass_config::ConfigError;
 use compass_proto::{
     DnsName, DnsRecord, ExitNodeChoice, ExitNodeStatus, LighthouseState, LighthouseStatus,
-    MAX_RECORDS, NetMap, Network, NodeInfo, NodeStatus, Os, Phase, RecordEntry, SignalEnvelope,
+    MAX_RECORDS, NetMap, Network, NodeId, NodeInfo, NodeStatus, Os, Phase, RecordEntry,
     StatusReport,
 };
 use ipnet::IpNet;
@@ -20,12 +20,9 @@ use crate::client::meshes;
 use crate::client::session::{Session, SessionEvent};
 use crate::client::settings::{ClientSettings, LighthouseSettings};
 
-const SIGNAL_QUEUE: usize = 256;
-
 struct RunningSession {
     id: u64,
     task: JoinHandle<()>,
-    signals: mpsc::Sender<SignalEnvelope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +60,14 @@ impl LighthouseConnection {
 
     fn connected(&self) -> bool {
         self.state == LighthouseState::Connected
+    }
+
+    fn knows(&self, peer: NodeId) -> bool {
+        self.connected()
+            && self
+                .netmap
+                .as_ref()
+                .is_some_and(|netmap| netmap.peers.iter().any(|known| known.id == peer))
     }
 }
 
@@ -271,25 +276,17 @@ impl<P: Platform> Agent<P> {
 
         let result = match event {
             IceEvent::Signal { to, message } => {
-                for lighthouse in &self.lighthouses {
-                    let knows_peer = lighthouse.connected()
-                        && lighthouse
-                            .netmap
-                            .as_ref()
-                            .is_some_and(|netmap| netmap.peers.iter().any(|peer| peer.id == to));
+                let relay = engine.relay();
+                let mut sent = false;
 
-                    if let Some(session) = &lighthouse.session
-                        && knows_peer
-                    {
-                        let envelope = SignalEnvelope {
-                            to,
-                            message: message.clone(),
-                        };
-
-                        if session.signals.try_send(envelope).is_err() {
-                            tracing::debug!(%to, "dropping an ICE signal");
-                        }
+                for (index, lighthouse) in self.lighthouses.iter().enumerate() {
+                    if lighthouse.knows(to) {
+                        sent |= relay.signal(index, to, message.clone());
                     }
+                }
+
+                if !sent {
+                    tracing::debug!(%to, "no lighthouse could pass on an ICE signal");
                 }
 
                 Ok(())
@@ -649,7 +646,6 @@ impl<P: Platform> Agent<P> {
         for (index, (lighthouse, client)) in self.lighthouses.iter_mut().zip(clients).enumerate() {
             self.sessions_started += 1;
             let id = self.sessions_started;
-            let (signals, outgoing) = mpsc::channel(SIGNAL_QUEUE);
             let session = Session {
                 client,
                 relay: Arc::clone(&relay),
@@ -657,9 +653,9 @@ impl<P: Platform> Agent<P> {
                 tunnel: tunnel.clone(),
             };
             let info = self.infos[lighthouse.mesh].subscribe();
-            let task = tokio::spawn(session.run(id, info, outgoing, self.events.clone()));
+            let task = tokio::spawn(session.run(id, info, self.events.clone()));
 
-            lighthouse.session = Some(RunningSession { id, task, signals });
+            lighthouse.session = Some(RunningSession { id, task });
             lighthouse.state = LighthouseState::Connecting;
         }
     }

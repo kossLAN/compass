@@ -2,7 +2,6 @@ mod actor;
 mod api;
 mod hub;
 mod registry;
-mod signal;
 mod stun;
 mod world;
 

@@ -3,8 +3,6 @@ use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Serialize};
 
-use crate::NodeId;
-
 pub const MAX_CANDIDATES: usize = 32;
 const UFRAG_LEN: RangeInclusive<usize> = 4..=256;
 const PWD_LEN: RangeInclusive<usize> = 22..=256;
@@ -72,21 +70,4 @@ impl SignalMessage {
             Self::Offer(session) | Self::Answer(session) => session,
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SignalEnvelope {
-    pub to: NodeId,
-    pub message: SignalMessage,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SignalDelivery {
-    pub from: NodeId,
-    pub message: SignalMessage,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SignalBatch {
-    pub messages: Vec<SignalDelivery>,
 }

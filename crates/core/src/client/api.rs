@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use compass_proto::{
     ApiErrorBody, CONTROL_PORT, ErrorCode, NetMapResponse, NodeId, NodeInfo, PublicKey,
-    RELAY_PROTOCOL, SignalBatch, SignalEnvelope,
+    RELAY_PROTOCOL,
 };
 use reqwest::header::{CONNECTION, UPGRADE};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Upgraded, Url};
@@ -102,17 +102,6 @@ impl ApiClient {
         send(self.http.post(self.url("v1/announce")).json(info))
             .await
             .map(drop)
-    }
-
-    pub async fn signal(&self, envelope: &SignalEnvelope) -> Result<(), ApiError> {
-        send(self.http.post(self.url("v1/signal")).json(envelope))
-            .await
-            .map(drop)
-    }
-
-    pub async fn poll_signals(&self) -> Result<SignalBatch, ApiError> {
-        let request = self.http.get(self.url("v1/signal")).timeout(POLL_TIMEOUT);
-        Ok(send(request).await?.json().await?)
     }
 
     pub async fn relay(&self) -> Result<Upgraded, ApiError> {
