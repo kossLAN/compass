@@ -1,10 +1,9 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
+use boringtun::noise::Tunn;
 use boringtun::noise::rate_limiter::RateLimiter;
-use boringtun::noise::{Tunn, TunnResult};
 use boringtun::x25519::{PublicKey as X25519PublicKey, StaticSecret};
 use compass_proto::PublicKey;
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
@@ -22,8 +21,6 @@ pub struct Peer {
 pub struct Session {
     pub tunn: Tunn,
     pub endpoint: Option<SocketAddr>,
-    pub keepalive: u16,
-    keepalive_sent: Instant,
 }
 
 impl Peer {
@@ -47,8 +44,6 @@ impl Peer {
             session: Mutex::new(Session {
                 tunn,
                 endpoint: spec.endpoint,
-                keepalive: spec.keepalive,
-                keepalive_sent: Instant::now(),
             }),
         }
     }
@@ -57,32 +52,9 @@ impl Peer {
         self.session.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn update(&self, spec: &PeerSpec) -> bool {
-        let mut session = self.session();
-
+    pub fn update(&self, spec: &PeerSpec) {
         if let Some(endpoint) = spec.endpoint {
-            session.endpoint = Some(endpoint);
-        }
-
-        let enabled = session.keepalive == 0 && spec.keepalive > 0;
-        session.keepalive = spec.keepalive;
-        enabled
-    }
-}
-
-impl Session {
-    pub fn keepalive_due(&self, now: Instant) -> bool {
-        self.keepalive > 0
-            && now.duration_since(self.keepalive_sent)
-                >= Duration::from_secs(u64::from(self.keepalive))
-    }
-
-    pub fn send_keepalive(&mut self, now: Instant, dst: &mut [u8]) -> Option<usize> {
-        self.keepalive_sent = now;
-
-        match self.tunn.encapsulate(&[], dst) {
-            TunnResult::WriteToNetwork(datagram) => Some(datagram.len()),
-            _ => None,
+            self.session().endpoint = Some(endpoint);
         }
     }
 }

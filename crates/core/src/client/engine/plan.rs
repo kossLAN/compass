@@ -6,7 +6,6 @@ use ipnet::IpNet;
 
 use super::{ExitNode, Hub, View};
 use crate::client::dataplane::{ExitPlan, HubPlan, MeshPlan, Path, PeerPlan, Plan};
-use crate::client::ice;
 use crate::client::meshes::Mesh;
 
 pub struct Inputs<'a> {
@@ -72,8 +71,6 @@ pub fn build(inputs: &Inputs<'_>) -> Plan {
                 path,
                 relay,
                 proxy: inputs.proxies.get(&peer.id).copied(),
-                keepalive: matches!(path, Path::Direct(_))
-                    && ice::controls(inputs.own_key, &peer.key),
             }
         })
         .collect();

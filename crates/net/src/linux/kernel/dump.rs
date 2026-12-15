@@ -42,7 +42,6 @@ fn merge_peers(peers: &mut BTreeMap<PublicKey, PeerState>, fragments: Vec<Wiregu
         for attribute in fragment.0 {
             match attribute {
                 WireguardPeerAttribute::Endpoint(endpoint) => peer.endpoint = Some(endpoint),
-                WireguardPeerAttribute::PersistentKeepalive(interval) => peer.keepalive = interval,
                 WireguardPeerAttribute::LastHandshake(time) => {
                     peer.last_handshake = handshake_time(time);
                 },

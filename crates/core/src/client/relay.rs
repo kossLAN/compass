@@ -3,7 +3,7 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket as StdUdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use compass_proto::{
@@ -15,22 +15,26 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::client::ice::Activity;
 use crate::link;
 
 const QUEUE: usize = 256;
 const READ_RETRY: Duration = Duration::from_millis(100);
+const NOTICE_INTERVAL: Duration = Duration::from_secs(5);
 
 pub struct Relay {
     wireguard: SocketAddr,
     proxies: Mutex<HashMap<NodeId, Proxy>>,
     links: Mutex<HashMap<usize, Link>>,
     attached: AtomicU64,
+    activity: Activity,
 }
 
 struct Proxy {
     socket: Arc<UdpSocket>,
     address: SocketAddr,
     lighthouse: Option<usize>,
+    noticed: Option<Instant>,
     task: JoinHandle<()>,
 }
 
@@ -65,12 +69,13 @@ impl Drop for Attachment<'_> {
 }
 
 impl Relay {
-    pub fn new(listen_port: u16) -> Arc<Self> {
+    pub fn new(listen_port: u16, activity: Activity) -> Arc<Self> {
         Arc::new(Self {
             wireguard: SocketAddr::from((Ipv4Addr::LOCALHOST, listen_port)),
             proxies: Mutex::default(),
             links: Mutex::default(),
             attached: AtomicU64::new(0),
+            activity,
         })
     }
 
@@ -107,6 +112,7 @@ impl Relay {
             socket,
             address,
             lighthouse: None,
+            noticed: None,
             task,
         })
     }
@@ -210,9 +216,14 @@ impl Relay {
     }
 
     fn send(&self, peer: NodeId, payload: Bytes) {
-        let lighthouse = lock(&self.proxies)
-            .get(&peer)
-            .and_then(|proxy| proxy.lighthouse);
+        let lighthouse = {
+            let mut proxies = lock(&self.proxies);
+            let Some(proxy) = proxies.get_mut(&peer) else {
+                return;
+            };
+            self.note_traffic(peer, proxy);
+            proxy.lighthouse
+        };
 
         if let Some(lighthouse) = lighthouse {
             self.enqueue(lighthouse, RelayFrame::Packet { peer, payload }.encode());
@@ -230,12 +241,28 @@ impl Relay {
     }
 
     fn deliver(&self, peer: NodeId, payload: &[u8]) {
-        let proxies = lock(&self.proxies);
+        let mut proxies = lock(&self.proxies);
 
-        if let Some(proxy) = proxies.get(&peer)
-            && let Err(error) = proxy.socket.try_send_to(payload, self.wireguard)
-        {
+        let Some(proxy) = proxies.get_mut(&peer) else {
+            return;
+        };
+
+        self.note_traffic(peer, proxy);
+
+        if let Err(error) = proxy.socket.try_send_to(payload, self.wireguard) {
             tracing::debug!(%peer, %error, "dropped a relayed packet");
+        }
+    }
+
+    fn note_traffic(&self, peer: NodeId, proxy: &mut Proxy) {
+        let now = Instant::now();
+
+        if proxy
+            .noticed
+            .is_none_or(|at| now.duration_since(at) >= NOTICE_INTERVAL)
+        {
+            proxy.noticed = Some(now);
+            self.activity.note(peer);
         }
     }
 }

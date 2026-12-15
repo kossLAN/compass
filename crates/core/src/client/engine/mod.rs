@@ -176,7 +176,7 @@ impl Engine {
         );
         Ok(Self {
             backend,
-            relay: Relay::new(setup.listen_port),
+            relay: Relay::new(setup.listen_port, ice.activity()),
             ice,
             own_key,
             dns_meshes: setup.dns_meshes,
@@ -288,7 +288,10 @@ impl Engine {
     pub async fn tick(&mut self) -> Result<(), DataplaneError> {
         if self.applied.is_some() {
             match self.backend.stats().await {
-                Ok(stats) => self.stats = stats,
+                Ok(stats) => {
+                    self.note_direct_activity(&stats);
+                    self.stats = stats;
+                },
                 Err(DataplaneError::Net(NetError::MissingDevice(device))) => {
                     tracing::warn!(device, "interface disappeared; recreating it");
                     self.applied = None;
@@ -313,6 +316,25 @@ impl Engine {
         }
 
         Ok(())
+    }
+
+    fn note_direct_activity(&self, stats: &Stats) {
+        let activity = self.ice.activity();
+
+        for (_, peer) in self.view.peers() {
+            if !self.direct.contains_key(&peer.key) {
+                continue;
+            }
+
+            let Some(counters) = stats.peers.get(&peer.key) else {
+                continue;
+            };
+            let previous = self.stats.peers.get(&peer.key).copied().unwrap_or_default();
+
+            if counters.rx_bytes != previous.rx_bytes || counters.tx_bytes != previous.tx_bytes {
+                activity.note(peer.id);
+            }
+        }
     }
 
     pub async fn set_exit_node(

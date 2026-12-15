@@ -59,7 +59,6 @@ impl Hub {
                 key: node.key,
                 endpoint: None,
                 allowed_ips: vec![IpNet::from(IpAddr::V6(id.control_address()))],
-                keepalive: 0,
             })
             .collect();
         let ops = plan_peers(&peers, &self.wireguard.state().await?);

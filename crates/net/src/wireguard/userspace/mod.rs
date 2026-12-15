@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 pub use self::offload::Tun;
 pub use self::stun::UserspaceStun;
@@ -80,35 +80,17 @@ impl Shared {
         }
     }
 
-    fn send_keepalive(&self, peer: &Peer) {
-        let mut buffer = [0; HANDSHAKE_INIT_LEN];
-        let mut session = peer.session();
-        let Some(endpoint) = session.endpoint else {
-            return;
-        };
-
-        if let Some(len) = session.send_keepalive(Instant::now(), &mut buffer)
-            && let Err(error) = self.sockets.try_send_to(endpoint, &buffer[..len])
-        {
-            tracing::debug!(%endpoint, %error, "failed to send a keepalive");
-        }
-    }
-
     fn update_timers(&self, batch: &mut Batch) {
         let table = self.table.load();
-        let now = Instant::now();
 
         for peer in table.peers() {
             let mut session = peer.session();
-            let len = match session.tunn.update_timers(batch.spare(HANDSHAKE_INIT_LEN)) {
-                TunnResult::WriteToNetwork(datagram) => Some(datagram.len()),
-                _ if session.keepalive_due(now) => {
-                    session.send_keepalive(now, batch.spare(HANDSHAKE_INIT_LEN))
-                },
-                _ => None,
-            };
 
-            if let (Some(len), Some(endpoint)) = (len, session.endpoint) {
+            if let TunnResult::WriteToNetwork(datagram) =
+                session.tunn.update_timers(batch.spare(HANDSHAKE_INIT_LEN))
+                && let Some(endpoint) = session.endpoint
+            {
+                let len = datagram.len();
                 batch.commit(endpoint, len);
             }
         }
@@ -207,7 +189,6 @@ impl UserspaceDevice {
     pub fn apply(&mut self, ops: &[PeerOp]) {
         let table = self.shared.table.load_full();
         let mut changed = None;
-        let mut keepalives = Vec::new();
 
         for op in ops {
             match op {
@@ -223,14 +204,13 @@ impl UserspaceDevice {
                 },
                 PeerOp::Upsert(spec) => {
                     let entries = changed.get_or_insert_with(|| table.entries().clone());
-                    let (peer, keepalive) = entries.get(&spec.key).map_or_else(
-                        || (self.create(entries, spec), spec.keepalive > 0),
-                        |entry| (Arc::clone(&entry.peer), entry.peer.update(spec)),
+                    let peer = entries.get(&spec.key).map_or_else(
+                        || self.create(entries, spec),
+                        |entry| {
+                            entry.peer.update(spec);
+                            Arc::clone(&entry.peer)
+                        },
                     );
-
-                    if keepalive {
-                        keepalives.push(Arc::clone(&peer));
-                    }
 
                     entries.insert(
                         spec.key,
@@ -245,10 +225,6 @@ impl UserspaceDevice {
 
         if let Some(entries) = changed {
             self.shared.table.store(Arc::new(Table::new(entries)));
-        }
-
-        for peer in &keepalives {
-            self.shared.send_keepalive(peer);
         }
     }
 
@@ -286,7 +262,6 @@ impl UserspaceDevice {
                 let state = PeerState {
                     endpoint: session.endpoint,
                     allowed_ips: entry.allowed_ips.clone(),
-                    keepalive: session.keepalive,
                     last_handshake: since.and_then(|since| now.checked_sub(since)),
                     rx_bytes: rx_bytes as u64,
                     tx_bytes: tx_bytes as u64,

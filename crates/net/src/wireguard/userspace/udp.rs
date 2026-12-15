@@ -61,12 +61,6 @@ impl Sockets {
             .map(drop)
     }
 
-    pub fn try_send_to(&self, destination: SocketAddr, payload: &[u8]) -> io::Result<()> {
-        self.socket_for(destination)?
-            .try_send_to(payload, destination)
-            .map(drop)
-    }
-
     pub async fn send(&self, batch: &Batch) {
         for group in batch.groups() {
             if let Err(error) = self.send_group(&group).await {

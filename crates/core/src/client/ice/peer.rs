@@ -22,6 +22,7 @@ const FAILED_TIMEOUT: Duration = Duration::from_secs(15);
 const FIRST_RETRY: Duration = Duration::from_millis(800);
 const MAX_RETRY: Duration = Duration::from_secs(60);
 const STABLE: Duration = Duration::from_secs(60);
+const IDLE: Duration = Duration::from_secs(45);
 const UFRAG_LEN: usize = 16;
 const PWD_LEN: usize = 32;
 
@@ -36,6 +37,7 @@ pub struct PeerIce {
     path: Option<SocketAddr>,
     next_offer: Option<Instant>,
     retry: Duration,
+    active_until: Option<Instant>,
 }
 
 impl PeerIce {
@@ -51,6 +53,7 @@ impl PeerIce {
             path: None,
             next_offer: None,
             retry: FIRST_RETRY,
+            active_until: None,
         }
     }
 
@@ -71,21 +74,38 @@ impl PeerIce {
     }
 
     pub fn set_online(&mut self, online: bool, now: Instant) {
-        if online && !self.online && self.agent.is_none() {
+        let came_online = online && !self.online;
+        self.online = online;
+
+        if came_online && self.agent.is_none() {
             self.retry = FIRST_RETRY;
-            self.next_offer = Some(now);
+            self.next_offer = self.wants_offers(now).then_some(now);
         }
 
         if !online && self.agent.is_none() {
             self.next_offer = None;
         }
-
-        self.online = online;
     }
 
-    pub fn next_deadline(&mut self) -> Option<Instant> {
+    pub fn is_active(&self, now: Instant) -> bool {
+        self.active_until.is_some_and(|until| now < until)
+    }
+
+    pub fn note_activity(&mut self, now: Instant) {
+        let waking = !self.is_active(now);
+        self.active_until = Some(now + IDLE);
+
+        if waking && self.agent.is_none() && self.wants_offers(now) {
+            self.next_offer = Some(now);
+        }
+    }
+
+    pub fn next_deadline(&mut self, holding_offers: bool) -> Option<Instant> {
         let agent = self.agent.as_mut().and_then(Agent::poll_timeout);
-        agent.into_iter().chain(self.next_offer).min()
+        let offer = self.next_offer.filter(|_| !holding_offers);
+        let busy = self.agent.is_some() || self.next_offer.is_some();
+        let idle = self.active_until.filter(|_| busy);
+        agent.into_iter().chain(offer).chain(idle).min()
     }
 
     pub fn due_offer(
@@ -112,6 +132,7 @@ impl PeerIce {
     ) -> Result<(Option<SignalMessage>, Option<IceEvent>), Error> {
         let remote = message.session();
         let mut change = None;
+        self.note_activity(now);
 
         if self.remote_session != Some(remote.id) {
             self.agent = None;
@@ -151,11 +172,8 @@ impl PeerIce {
     }
 
     pub fn fail(&mut self, now: Instant) -> Option<IceEvent> {
-        self.agent = None;
-        self.disconnect(now);
-        self.remote_session = None;
-        self.local = new_session();
-        self.next_offer = self.online.then(|| now + self.retry);
+        self.stop(now);
+        self.next_offer = self.wants_offers(now).then(|| now + self.retry);
         self.retry = (self.retry * 2).min(MAX_RETRY);
         self.set_path(None)
     }
@@ -163,8 +181,33 @@ impl PeerIce {
     pub fn restart(&mut self, now: Instant) -> Option<IceEvent> {
         let change = self.fail(now);
         self.retry = FIRST_RETRY;
-        self.next_offer = self.online.then_some(now);
+        self.next_offer = self.wants_offers(now).then_some(now);
         change
+    }
+
+    pub fn rest(&mut self, now: Instant) -> Option<IceEvent> {
+        if self.is_active(now) {
+            return None;
+        }
+
+        self.next_offer = None;
+
+        if self.agent.is_some() {
+            self.stop(now);
+        }
+
+        self.set_path(None)
+    }
+
+    fn wants_offers(&self, now: Instant) -> bool {
+        self.online && self.is_active(now)
+    }
+
+    fn stop(&mut self, now: Instant) {
+        self.agent = None;
+        self.disconnect(now);
+        self.remote_session = None;
+        self.local = new_session();
     }
 
     fn disconnect(&mut self, now: Instant) {

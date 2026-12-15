@@ -140,7 +140,6 @@ fn upsert(spec: &PeerSpec) -> WireguardPeer {
     let mut attributes = vec![
         WireguardPeerAttribute::PublicKey(spec.key.to_bytes()),
         WireguardPeerAttribute::Flags(WireguardPeerFlags::ReplaceAllowedIps),
-        WireguardPeerAttribute::PersistentKeepalive(spec.keepalive),
         WireguardPeerAttribute::AllowedIps(spec.allowed_ips.iter().map(allowed_ip).collect()),
     ];
 

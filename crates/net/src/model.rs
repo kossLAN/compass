@@ -25,7 +25,6 @@ pub struct DeviceState {
 pub struct PeerState {
     pub endpoint: Option<SocketAddr>,
     pub allowed_ips: Vec<IpNet>,
-    pub keepalive: u16,
     pub last_handshake: Option<SystemTime>,
     pub rx_bytes: u64,
     pub tx_bytes: u64,
@@ -36,7 +35,6 @@ pub struct PeerSpec {
     pub key: PublicKey,
     pub endpoint: Option<SocketAddr>,
     pub allowed_ips: Vec<IpNet>,
-    pub keepalive: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -11,7 +11,7 @@ pub fn plan_peers(desired: &[PeerSpec], actual: &DeviceState) -> Vec<PeerOp> {
         let wanted: BTreeSet<_> = spec.allowed_ips.iter().collect();
         let present: BTreeSet<_> = current.allowed_ips.iter().collect();
 
-        if wanted != present || current.keepalive != spec.keepalive {
+        if wanted != present {
             return Some(PeerOp::Upsert(spec.clone()));
         }
 

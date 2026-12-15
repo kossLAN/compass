@@ -17,8 +17,6 @@ pub use self::linux::LinuxPlatform;
 pub use self::readiness::Readiness;
 use crate::client::meshes::Mesh;
 
-pub const KEEPALIVE: u16 = 25;
-
 #[derive(Debug, thiserror::Error)]
 pub enum DataplaneError {
     #[error(transparent)]
@@ -65,7 +63,6 @@ pub struct PeerPlan {
     pub path: Path,
     pub relay: Option<usize>,
     pub proxy: Option<SocketAddr>,
-    pub keepalive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,14 +114,12 @@ impl Plan {
                     key: peer.key,
                     endpoint,
                     allowed_ips,
-                    keepalive: if peer.keepalive { KEEPALIVE } else { 0 },
                 }
             })
             .chain(self.hubs.iter().map(|hub| PeerSpec {
                 key: hub.key,
                 endpoint: hub.endpoint,
                 allowed_ips: vec![hub.address()],
-                keepalive: KEEPALIVE,
             }))
             .collect()
     }

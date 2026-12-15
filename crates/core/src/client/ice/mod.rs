@@ -2,6 +2,7 @@ mod candidate;
 mod peer;
 mod stun;
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -22,11 +23,11 @@ use self::stun::TransactionId;
 use crate::binding;
 
 const TRANSACTION_TTL: Duration = Duration::from_secs(30);
-const IDLE_WAKEUP: Duration = Duration::from_secs(60);
 const READ_RETRY: Duration = Duration::from_millis(100);
 const PROBE_INTERVAL: Duration = Duration::from_secs(25);
 const PROBE_FIRST_RETRY: Duration = Duration::from_secs(1);
 const MAPPING_TTL: Duration = Duration::from_secs(90);
+const MAPPING_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub enum IceEvent {
@@ -63,11 +64,23 @@ enum Command {
     Hubs(Vec<SocketAddr>),
     LocalNetworks(Vec<IpNet>),
     Signal(NodeId, SignalMessage),
+    Active(NodeId),
 }
 
 pub struct IceHandle {
     commands: mpsc::UnboundedSender<Command>,
     task: JoinHandle<()>,
+}
+
+#[derive(Clone)]
+pub struct Activity {
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+impl Activity {
+    pub fn note(&self, peer: NodeId) {
+        let _ = self.commands.send(Command::Active(peer));
+    }
 }
 
 impl IceHandle {
@@ -104,6 +117,7 @@ impl IceHandle {
                 prefixes: None,
                 peers: BTreeMap::new(),
                 hubs: BTreeMap::new(),
+                refreshing: None,
                 transactions: HashMap::new(),
                 events,
                 generation,
@@ -128,6 +142,12 @@ impl IceHandle {
     pub fn signal(&self, from: NodeId, message: SignalMessage) {
         let _ = self.commands.send(Command::Signal(from, message));
     }
+
+    pub fn activity(&self) -> Activity {
+        Activity {
+            commands: self.commands.clone(),
+        }
+    }
 }
 
 impl Drop for IceHandle {
@@ -146,6 +166,8 @@ struct IceService {
     prefixes: Option<Vec<IpNet>>,
     peers: BTreeMap<NodeId, PeerIce>,
     hubs: BTreeMap<SocketAddr, HubProbe>,
+    // offers wait until the hubs report this node's mapping again, or until then
+    refreshing: Option<Instant>,
     transactions: HashMap<TransactionId, (Transaction, Instant)>,
     events: mpsc::Sender<(u64, IceEvent)>,
     generation: u64,
@@ -160,20 +182,53 @@ enum Transaction {
 struct HubProbe {
     next: Instant,
     retry: Duration,
-    mapped: Option<(SocketAddr, Instant)>,
+    mapped: Option<SocketAddr>,
+    answered: Option<Instant>,
+    unanswered_since: Option<Instant>,
+}
+
+impl HubProbe {
+    const fn new(now: Instant) -> Self {
+        Self {
+            next: now,
+            retry: PROBE_FIRST_RETRY,
+            mapped: None,
+            answered: None,
+            unanswered_since: None,
+        }
+    }
+
+    fn observed(&self, now: Instant) -> Option<SocketAddr> {
+        let lost = self
+            .unanswered_since
+            .is_some_and(|since| now.saturating_duration_since(since) >= MAPPING_TTL);
+        self.mapped.filter(|_| !lost)
+    }
+
+    fn fresh(&self, now: Instant) -> bool {
+        self.answered
+            .is_some_and(|at| now.saturating_duration_since(at) < PROBE_INTERVAL)
+    }
 }
 
 impl IceService {
     async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
         loop {
             self.flush().await;
+            let probing = self.probing(Instant::now());
+            let holding = self.refreshing.is_some();
             let wakeup = self
                 .peers
                 .values_mut()
-                .filter_map(PeerIce::next_deadline)
-                .chain(self.hubs.values().map(|probe| probe.next))
-                .min()
-                .unwrap_or_else(|| Instant::now() + IDLE_WAKEUP);
+                .filter_map(|peer| peer.next_deadline(holding))
+                .chain(
+                    self.hubs
+                        .values()
+                        .map(|probe| probe.next)
+                        .filter(|_| probing),
+                )
+                .chain(self.refreshing)
+                .min();
 
             tokio::select! {
                 command = commands.recv() => match command {
@@ -187,8 +242,27 @@ impl IceService {
                         tokio::time::sleep(READ_RETRY).await;
                     },
                 },
-                () = tokio::time::sleep_until(wakeup.into()) => self.timeout().await,
+                () = sleep_until(wakeup) => self.timeout().await,
             }
+        }
+    }
+
+    fn probing(&self, now: Instant) -> bool {
+        self.refreshing.is_some() || self.peers.values().any(|peer| peer.is_active(now))
+    }
+
+    fn refresh(&mut self, now: Instant) {
+        if self.hubs.values().any(|probe| probe.fresh(now)) {
+            return;
+        }
+
+        for probe in self.hubs.values_mut() {
+            probe.next = now;
+            probe.retry = PROBE_FIRST_RETRY;
+        }
+
+        if !self.hubs.is_empty() {
+            self.refreshing = Some(now + MAPPING_WAIT);
         }
     }
 
@@ -224,11 +298,10 @@ impl IceService {
                 self.hubs.retain(|hub, _| hubs.contains(hub));
 
                 for hub in hubs {
-                    self.hubs.entry(hub).or_insert(HubProbe {
-                        next: now,
-                        retry: PROBE_FIRST_RETRY,
-                        mapped: None,
-                    });
+                    if let Entry::Vacant(entry) = self.hubs.entry(hub) {
+                        entry.insert(HubProbe::new(now));
+                        self.refreshing = Some(now + MAPPING_WAIT);
+                    }
                 }
 
                 self.update_observed(now).await;
@@ -241,9 +314,11 @@ impl IceService {
                 self.local_networks = networks;
 
                 for probe in self.hubs.values_mut() {
-                    probe.next = now;
-                    probe.retry = PROBE_FIRST_RETRY;
+                    *probe = HubProbe::new(now);
                 }
+
+                self.refresh(now);
+                self.update_observed(now).await;
 
                 let changes: Vec<IceEvent> = self
                     .peers
@@ -255,7 +330,28 @@ impl IceService {
                     self.emit(event).await;
                 }
             },
-            Command::Signal(from, message) => self.on_signal(from, &message, now).await,
+            Command::Signal(from, message) => {
+                if self.peers.contains_key(&from) {
+                    self.wake(now);
+                }
+
+                self.on_signal(from, &message, now).await;
+            },
+            Command::Active(id) => {
+                if self.peers.contains_key(&id) {
+                    self.wake(now);
+                }
+
+                if let Some(peer) = self.peers.get_mut(&id) {
+                    peer.note_activity(now);
+                }
+            },
+        }
+    }
+
+    fn wake(&mut self, now: Instant) {
+        if !self.peers.values().any(|peer| peer.is_active(now)) {
+            self.refresh(now);
         }
     }
 
@@ -371,13 +467,20 @@ impl IceService {
         };
 
         let now = Instant::now();
-        probe.mapped = Some((mapped, now));
+        probe.mapped = Some(mapped);
+        probe.answered = Some(now);
+        probe.unanswered_since = None;
         probe.next = now + PROBE_INTERVAL;
         probe.retry = PROBE_FIRST_RETRY;
+        self.refreshing = None;
         self.update_observed(now).await;
     }
 
     async fn probe_hubs(&mut self, now: Instant) {
+        if !self.probing(now) {
+            return;
+        }
+
         let mut requests = Vec::new();
 
         for (hub, probe) in &mut self.hubs {
@@ -391,6 +494,7 @@ impl IceService {
                 .insert(transaction, (Transaction::Hub(*hub), now));
             probe.next = now + probe.retry;
             probe.retry = (probe.retry * 2).min(PROBE_INTERVAL);
+            probe.unanswered_since.get_or_insert(now);
             requests.push((*hub, binding::request(transaction)));
         }
 
@@ -407,9 +511,7 @@ impl IceService {
         let mut observed: Vec<SocketAddr> = self
             .hubs
             .values()
-            .filter_map(|probe| probe.mapped)
-            .filter(|(_, at)| now.saturating_duration_since(*at) < MAPPING_TTL)
-            .map(|(mapped, _)| mapped)
+            .filter_map(|probe| probe.observed(now))
             .collect();
         observed.sort_unstable();
         observed.dedup();
@@ -422,14 +524,24 @@ impl IceService {
 
     async fn timeout(&mut self) {
         let now = Instant::now();
+
+        if self.refreshing.is_some_and(|until| until <= now) {
+            self.refreshing = None;
+        }
+
         self.probe_hubs(now).await;
         let candidates = self.candidates();
+        let holding = self.refreshing.is_some();
         let can_offer = candidates
             .iter()
             .any(|candidate| candidate.kind == CandidateKind::Host);
-        let mut offers = Vec::new();
+        let mut events = Vec::new();
 
         for (id, peer) in &mut self.peers {
+            if let Some(change) = peer.rest(now) {
+                events.push(change);
+            }
+
             if let Some(agent) = peer.agent_mut()
                 && agent.poll_timeout().is_some_and(|at| at <= now)
                 && let Err(error) = agent.handle_timeout(now)
@@ -437,16 +549,17 @@ impl IceService {
                 tracing::debug!(peer = %id, %error, "ICE timeout handling failed");
             }
 
-            if let Some(message) = peer.due_offer(now, &candidates)
+            if !holding
                 && can_offer
+                && let Some(message) = peer.due_offer(now, &candidates)
             {
                 tracing::debug!(peer = %id, session = message.session().id, "sending an ICE offer");
-                offers.push(IceEvent::Signal { to: *id, message });
+                events.push(IceEvent::Signal { to: *id, message });
             }
         }
 
-        for offer in offers {
-            self.emit(offer).await;
+        for event in events {
+            self.emit(event).await;
         }
     }
 
@@ -501,5 +614,12 @@ impl IceService {
 
     async fn emit(&self, event: IceEvent) {
         let _ = self.events.send((self.generation, event)).await;
+    }
+}
+
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+        None => std::future::pending().await,
     }
 }
