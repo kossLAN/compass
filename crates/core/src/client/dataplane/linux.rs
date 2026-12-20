@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use compass_config::InterfaceConfig;
 use compass_net::{
-    Dataplane, DeviceSpec, Firewall, LocalAddress, NetError, NodeRules, RouteSpec, RuleSpec, Stun,
-    Wireguard,
+    Dataplane, DeviceSpec, Firewall, LocalAddress, NetError, NetworkEvents, NodeRules, RouteSpec,
+    RuleSpec, Stun, Wireguard,
 };
 use compass_proto::{Os, PrivateKey};
 use ipnet::IpNet;
@@ -25,12 +25,14 @@ const EXIT_PRIORITY: u32 = 5252;
 
 pub struct LinuxPlatform {
     dataplane: Arc<Dataplane>,
+    networks: NetworkEvents,
 }
 
 impl LinuxPlatform {
     pub fn new() -> Result<Self, NetError> {
         Ok(Self {
             dataplane: Arc::new(Dataplane::new()?),
+            networks: NetworkEvents::subscribe()?,
         })
     }
 }
@@ -60,6 +62,10 @@ impl Platform for LinuxPlatform {
                 None
             },
         }
+    }
+
+    async fn networks_changed(&self) {
+        self.networks.changed().await;
     }
 
     async fn start(

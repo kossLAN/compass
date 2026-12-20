@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Instant;
 
 use compass_config::ConfigError;
 use compass_proto::{
@@ -226,6 +227,7 @@ impl<P: Platform> Agent<P> {
                 lighthouse.state = LighthouseState::Connected;
                 self.refresh().await;
             },
+            SessionEvent::Relaying => self.relay_changed().await,
             SessionEvent::Signal(from, message) => {
                 if let Some(engine) = &self.engine {
                     engine.signal(from, message);
@@ -241,6 +243,8 @@ impl<P: Platform> Agent<P> {
 
                 if was_connected {
                     self.refresh().await;
+                } else {
+                    self.relay_changed().await;
                 }
             },
             SessionEvent::Rejected(reason) => {
@@ -311,6 +315,18 @@ impl<P: Platform> Agent<P> {
         }
     }
 
+    async fn relay_changed(&mut self) {
+        if let Some(engine) = &mut self.engine
+            && let Err(error) = engine.relay_changed().await
+        {
+            tracing::warn!(%error, "failed to sync the mesh interfaces");
+        }
+    }
+
+    pub fn next_tick(&self) -> Option<Instant> {
+        self.engine.as_ref().map(Engine::next_tick)
+    }
+
     pub async fn tick(&mut self) {
         if let Some(engine) = &mut self.engine
             && let Err(error) = engine.tick().await
@@ -319,7 +335,16 @@ impl<P: Platform> Agent<P> {
         }
     }
 
-    pub async fn refresh_local_addresses(&mut self) {
+    pub async fn networks_changed(&self) {
+        self.platform.networks_changed().await;
+    }
+
+    pub async fn on_network_change(&mut self) {
+        self.refresh_local_addresses().await;
+        self.tick().await;
+    }
+
+    async fn refresh_local_addresses(&mut self) {
         let Some(networks) = self.platform.local_networks(&self.device).await else {
             return;
         };
@@ -539,7 +564,13 @@ impl<P: Platform> Agent<P> {
             .collect()
     }
 
-    pub fn status(&self) -> StatusReport {
+    pub async fn status(&mut self) -> StatusReport {
+        if let Some(engine) = &mut self.engine
+            && let Err(error) = engine.refresh_stats().await
+        {
+            tracing::debug!(%error, "failed to read the mesh interface's counters");
+        }
+
         let meshes = self.view().map(|view| view.meshes).unwrap_or_default();
         let relayed = self
             .engine

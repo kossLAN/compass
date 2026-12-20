@@ -1,4 +1,5 @@
 mod dataplane;
+mod events;
 mod firewall;
 mod kernel;
 mod link;
@@ -9,6 +10,7 @@ mod sysctl;
 mod wireguard;
 
 pub use self::dataplane::Dataplane;
+pub use self::events::NetworkEvents;
 pub use self::firewall::{Firewall, NodeRules};
 pub use self::kernel::KernelStun;
 pub use self::wireguard::Wireguard;

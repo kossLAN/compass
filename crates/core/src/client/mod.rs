@@ -10,7 +10,7 @@ mod relay;
 mod session;
 mod settings;
 
-use std::time::Duration;
+use std::time::Instant;
 
 use compass_config::ConfigError;
 use compass_proto::{ExitNodeChoice, RecordEntry, StatusReport};
@@ -25,9 +25,6 @@ pub use self::dataplane::{HostedPlatform, Platform, TunProvider, TunShape, Under
 use self::ice::IceEvent;
 use self::session::SessionEvent;
 pub use self::settings::{ClientSettings, LighthouseSettings};
-
-const TICK: Duration = Duration::from_secs(1);
-const ADDRESS_SCAN: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReloadError {
@@ -132,22 +129,21 @@ async fn run<P>(
 ) where
     P: Platform,
 {
-    let mut tick = tokio::time::interval(TICK);
-    let mut scan = tokio::time::interval(ADDRESS_SCAN);
-
     loop {
+        let tick = agent.next_tick();
+
         tokio::select! {
             () = cancel.cancelled() => break,
             Some(command) = commands.recv() => match command {
                 Command::Status(reply) => {
-                    let _ = reply.send(agent.status());
+                    let _ = reply.send(agent.status().await);
                 },
                 Command::Records(reply) => {
                     let _ = reply.send(agent.records());
                 },
                 Command::SetExitNode(choice, reply) => {
                     agent.set_exit_node(choice).await;
-                    let _ = reply.send(agent.status());
+                    let _ = reply.send(agent.status().await);
                 },
                 Command::Reload(reload, reply) => {
                     let (config, device) = *reload;
@@ -156,10 +152,17 @@ async fn run<P>(
             },
             Some((id, event)) = events.recv() => agent.on_event(id, event).await,
             Some((generation, event)) = ice_events.recv() => agent.on_ice_event(generation, event).await,
-            _ = tick.tick() => agent.tick().await,
-            _ = scan.tick() => agent.refresh_local_addresses().await,
+            () = sleep_until(tick) => agent.tick().await,
+            () = agent.networks_changed() => agent.on_network_change().await,
         }
     }
 
     agent.shutdown().await;
+}
+
+async fn sleep_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+        None => std::future::pending().await,
+    }
 }

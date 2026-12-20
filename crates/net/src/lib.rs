@@ -9,7 +9,7 @@ mod wireguard;
 use std::io;
 
 #[cfg(feature = "linux")]
-pub use linux::{Dataplane, Firewall, NodeRules, Wireguard};
+pub use linux::{Dataplane, Firewall, NetworkEvents, NodeRules, Wireguard};
 pub use model::{
     DeviceSpec, DeviceState, LinkDns, LocalAddress, MeshRules, PeerOp, PeerSpec, PeerState,
     RouteSpec, RuleSpec,

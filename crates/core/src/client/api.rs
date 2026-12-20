@@ -69,9 +69,14 @@ impl ApiClient {
         let base = format!("http://{remote}/")
             .parse()
             .expect("a socket address is a valid URL authority");
+        // reqwest probes idle connections every 15 seconds by default, while the relay link's
+        // own keepalive already notices a dead path once a minute
         let http = Client::builder()
             .timeout(REQUEST_TIMEOUT)
             .local_address(IpAddr::V6(local))
+            .tcp_keepalive(None)
+            .tcp_keepalive_interval(None)
+            .tcp_keepalive_retries(None)
             .no_proxy()
             .build()?;
         Ok(Self { http, base })

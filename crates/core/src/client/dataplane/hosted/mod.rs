@@ -10,6 +10,7 @@ use arc_swap::ArcSwap;
 use compass_net::{AsyncDevice, NetError, Protect, Stun, Tun, UserspaceDevice};
 use compass_proto::{DnsName, Os, PrivateKey};
 use ipnet::IpNet;
+use tokio::sync::Notify;
 use tokio_util::task::AbortOnDropHandle;
 
 use self::local::{Local, Resolver};
@@ -43,6 +44,7 @@ pub struct HostedPlatform {
     provider: Arc<dyn TunProvider>,
     os: Os,
     underlying: Arc<ArcSwap<Underlying>>,
+    changed: Arc<Notify>,
 }
 
 impl HostedPlatform {
@@ -51,11 +53,13 @@ impl HostedPlatform {
             provider,
             os,
             underlying: Arc::default(),
+            changed: Arc::default(),
         }
     }
 
     pub fn set_underlying(&self, underlying: Underlying) {
         self.underlying.store(Arc::new(underlying));
+        self.changed.notify_one();
     }
 }
 
@@ -73,6 +77,10 @@ impl Platform for HostedPlatform {
             offered: networks.clone(),
             attached: networks,
         })
+    }
+
+    async fn networks_changed(&self) {
+        self.changed.notified().await;
     }
 
     async fn start(

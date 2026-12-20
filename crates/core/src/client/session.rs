@@ -14,6 +14,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(300);
 #[derive(Debug)]
 pub enum SessionEvent {
     NetMap(Box<NetMapResponse>),
+    Relaying,
     Signal(NodeId, SignalMessage),
     Error(String),
     Rejected(String),
@@ -140,8 +141,10 @@ async fn announce_changes(
 async fn relay(client: &ApiClient, relay: &Relay, lighthouse: usize, emit: &Emitter) -> ApiError {
     match client.relay().await {
         Ok(stream) => {
+            let attached = relay.attach(lighthouse);
+            emit.send(SessionEvent::Relaying).await;
             let signals = |from, message| emit.signal(from, message);
-            ApiError::Relay(relay.run(lighthouse, stream, signals).await)
+            ApiError::Relay(attached.run(stream, signals).await)
         },
         Err(error) => error,
     }

@@ -214,6 +214,8 @@ pub trait Platform: Send + Sync + 'static {
 
     async fn local_networks(&self, device: &Self::Device) -> Option<LocalNetworks>;
 
+    async fn networks_changed(&self);
+
     async fn start(
         &self,
         device: &Self::Device,

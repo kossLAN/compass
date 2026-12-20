@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 
 use self::peer::PeerIce;
 use self::stun::TransactionId;
+use super::sleep_until;
 use crate::binding;
 
 const TRANSACTION_TTL: Duration = Duration::from_secs(30);
@@ -614,12 +615,5 @@ impl IceService {
 
     async fn emit(&self, event: IceEvent) {
         let _ = self.events.send((self.generation, event)).await;
-    }
-}
-
-async fn sleep_until(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
-        None => std::future::pending().await,
     }
 }

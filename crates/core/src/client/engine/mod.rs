@@ -24,7 +24,9 @@ use crate::client::relay::Relay;
 
 const RESOLVE_RETRY: Duration = Duration::from_secs(15);
 const RESOLVE_INTERVAL: Duration = Duration::from_secs(300);
-const RESYNC: Duration = Duration::from_secs(10);
+const RESYNC: Duration = Duration::from_secs(300);
+const SYNC_RETRY: Duration = Duration::from_secs(10);
+const WATCH_TICK: Duration = Duration::from_secs(5);
 const SESSION_LIFETIME: Duration = Duration::from_secs(180);
 const HANDSHAKE_PATIENCE: Duration = Duration::from_secs(10);
 
@@ -66,14 +68,15 @@ pub struct Engine {
     direct: BTreeMap<PublicKey, SocketAddr>,
     stats: Stats,
     applied: Option<Plan>,
-    synced_at: Option<Instant>,
+    next_sync: Option<Instant>,
+    watched_at: Instant,
 }
 
 pub struct Hub {
     key: PublicKey,
     endpoint: String,
     addresses: Vec<SocketAddr>,
-    resolved_at: Option<Instant>,
+    next_resolve: Instant,
     chosen: usize,
     chosen_at: Instant,
 }
@@ -84,7 +87,7 @@ impl Hub {
             key,
             endpoint,
             addresses: Vec::new(),
-            resolved_at: None,
+            next_resolve: Instant::now(),
             chosen: 0,
             chosen_at: Instant::now(),
         }
@@ -92,15 +95,6 @@ impl Hub {
 
     fn address(&self) -> Option<SocketAddr> {
         self.addresses.get(self.chosen).copied()
-    }
-
-    fn due(&self) -> bool {
-        let interval = if self.addresses.is_empty() {
-            RESOLVE_RETRY
-        } else {
-            RESOLVE_INTERVAL
-        };
-        self.resolved_at.is_none_or(|at| at.elapsed() >= interval)
     }
 
     async fn resolve(&mut self) {
@@ -122,7 +116,12 @@ impl Hub {
             Err(error) => tracing::warn!(hub = self.endpoint, %error, "failed to resolve the hub"),
         }
 
-        self.resolved_at = Some(Instant::now());
+        let interval = if self.addresses.is_empty() {
+            RESOLVE_RETRY
+        } else {
+            RESOLVE_INTERVAL
+        };
+        self.next_resolve = Instant::now() + interval;
     }
 
     fn choose(&mut self, address: usize) {
@@ -132,13 +131,35 @@ impl Hub {
         }
     }
 
-    fn fail_over(&mut self, last_handshake: Option<SystemTime>) {
+    fn searching(&self, last_handshake: Option<SystemTime>) -> bool {
         let answering = last_handshake
             .and_then(|at| at.elapsed().ok())
             .is_some_and(|age| age < SESSION_LIFETIME);
-        let waited = self.chosen_at.elapsed() >= HANDSHAKE_PATIENCE;
+        !answering && self.addresses.len() > 1
+    }
 
-        if !answering && waited && self.addresses.len() > 1 {
+    fn next_check(
+        &self,
+        last_handshake: Option<SystemTime>,
+        now: Instant,
+        earliest: Instant,
+    ) -> Option<Instant> {
+        if self.addresses.len() <= 1 {
+            return None;
+        }
+
+        let remaining = last_handshake
+            .and_then(|at| at.elapsed().ok())
+            .and_then(|age| SESSION_LIFETIME.checked_sub(age));
+        let due = match remaining {
+            Some(remaining) => now + remaining,
+            None => self.chosen_at + HANDSHAKE_PATIENCE,
+        };
+        Some(due.max(earliest))
+    }
+
+    fn fail_over(&mut self, last_handshake: Option<SystemTime>) {
+        if self.searching(last_handshake) && self.chosen_at.elapsed() >= HANDSHAKE_PATIENCE {
             self.choose((self.chosen + 1) % self.addresses.len());
         }
     }
@@ -186,7 +207,8 @@ impl Engine {
             direct: BTreeMap::new(),
             stats: Stats::default(),
             applied: None,
-            synced_at: None,
+            next_sync: None,
+            watched_at: Instant::now(),
         })
     }
 
@@ -271,7 +293,7 @@ impl Engine {
 
     async fn sync(&mut self, names: Option<Names<'_>>) -> Result<(), DataplaneError> {
         let plan = self.plan();
-        self.synced_at = Some(Instant::now());
+        self.next_sync = Some(Instant::now() + SYNC_RETRY);
         self.ice.set_hubs(
             self.hubs
                 .iter()
@@ -282,26 +304,59 @@ impl Engine {
             .set_routes(plan.peers.iter().map(|peer| (peer.id, peer.relay)));
         self.backend.apply(&plan, names).await?;
         self.applied = Some(plan);
+        self.next_sync = Some(Instant::now() + RESYNC);
         Ok(())
     }
 
-    pub async fn tick(&mut self) -> Result<(), DataplaneError> {
-        if self.applied.is_some() {
-            match self.backend.stats().await {
-                Ok(stats) => {
-                    self.note_direct_activity(&stats);
-                    self.stats = stats;
-                },
-                Err(DataplaneError::Net(NetError::MissingDevice(device))) => {
-                    tracing::warn!(device, "interface disappeared; recreating it");
-                    self.applied = None;
-                },
-                Err(error) => return Err(error),
-            }
+    pub async fn refresh_stats(&mut self) -> Result<(), DataplaneError> {
+        self.watched_at = Instant::now();
+
+        if self.applied.is_none() {
+            return Ok(());
         }
 
+        match self.backend.stats().await {
+            Ok(stats) => {
+                self.note_direct_activity(&stats);
+                self.stats = stats;
+            },
+            Err(DataplaneError::Net(NetError::MissingDevice(device))) => {
+                tracing::warn!(device, "interface disappeared; recreating it");
+                self.applied = None;
+                self.next_sync = Some(Instant::now());
+            },
+            Err(error) => return Err(error),
+        }
+
+        Ok(())
+    }
+
+    pub fn next_tick(&self) -> Instant {
+        let now = Instant::now();
+        let next_watch = self.watched_at + WATCH_TICK;
+        let hubs = self.hubs.iter().flat_map(|hub| {
+            let counters = self.stats.peers.get(&hub.key);
+            let check = hub.next_check(
+                counters.and_then(|counters| counters.last_handshake),
+                now,
+                next_watch,
+            );
+            [Some(hub.next_resolve), check]
+        });
+
+        hubs.flatten()
+            .chain([self.next_sync.unwrap_or(now)])
+            .chain((!self.direct.is_empty()).then_some(next_watch))
+            .min()
+            .unwrap_or(now)
+    }
+
+    pub async fn tick(&mut self) -> Result<(), DataplaneError> {
+        self.refresh_stats().await?;
+        let now = Instant::now();
+
         for hub in &mut self.hubs {
-            if hub.due() {
+            if hub.next_resolve <= now {
                 hub.resolve().await;
             }
 
@@ -309,13 +364,21 @@ impl Engine {
             hub.fail_over(counters.and_then(|counters| counters.last_handshake));
         }
 
-        let due = self.synced_at.is_none_or(|at| at.elapsed() >= RESYNC);
+        let due = self.next_sync.is_none_or(|at| at <= now);
 
         if due || self.applied.as_ref() != Some(&self.plan()) {
             self.sync(None).await?;
         }
 
         Ok(())
+    }
+
+    pub async fn relay_changed(&mut self) -> Result<(), DataplaneError> {
+        if self.applied.as_ref() == Some(&self.plan()) {
+            return Ok(());
+        }
+
+        self.sync(None).await
     }
 
     fn note_direct_activity(&self, stats: &Stats) {
@@ -388,7 +451,7 @@ impl Engine {
         self.view = View::default();
         self.applied = None;
         self.direct.clear();
-        self.synced_at = None;
+        self.next_sync = None;
     }
 
     pub fn status(&self) -> Vec<PeerStatus> {

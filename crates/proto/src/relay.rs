@@ -5,8 +5,8 @@ use bytes::{Buf as _, BufMut as _, Bytes, BytesMut};
 use crate::{NodeId, SignalMessage};
 
 pub const RELAY_PROTOCOL: &str = "compass-relay";
-pub const RELAY_KEEPALIVE: Duration = Duration::from_secs(15);
-pub const RELAY_TIMEOUT: Duration = Duration::from_secs(45);
+pub const RELAY_KEEPALIVE: Duration = Duration::from_secs(60);
+pub const RELAY_TIMEOUT: Duration = Duration::from_secs(150);
 pub const MAX_RELAY_PAYLOAD: usize = u16::MAX as usize;
 pub const MAX_RELAY_FRAME: usize = HEADER_LEN + MAX_RELAY_PAYLOAD;
 

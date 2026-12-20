@@ -68,6 +68,46 @@ impl Drop for Attachment<'_> {
     }
 }
 
+pub struct Attached<'a> {
+    attachment: Attachment<'a>,
+    outgoing: mpsc::Receiver<Bytes>,
+}
+
+impl Attached<'_> {
+    pub async fn run<S, F>(self, stream: S, signals: F) -> io::Error
+    where
+        S: AsyncRead + AsyncWrite + Send + 'static,
+        F: Fn(NodeId, SignalMessage),
+    {
+        let Self {
+            attachment,
+            outgoing,
+        } = self;
+        let relay = attachment.relay;
+        let (mut reader, writer) = link::split(stream);
+        let first_keepalive = tokio::time::Instant::now() + RELAY_KEEPALIVE;
+        let mut keepalive = tokio::time::interval_at(first_keepalive, RELAY_KEEPALIVE);
+        let sending = link::send(writer, outgoing);
+        let receiving = relay.receive(&mut reader, signals);
+        tokio::pin!(sending, receiving);
+
+        loop {
+            tokio::select! {
+                sent = &mut sending => {
+                    return match sent {
+                        Ok(()) => io::Error::other("another relay connection replaced this one"),
+                        Err(error) => error,
+                    };
+                },
+                error = &mut receiving => return error,
+                _ = keepalive.tick() => {
+                    relay.enqueue(attachment.lighthouse, RelayFrame::Keepalive.encode());
+                },
+            }
+        }
+    }
+}
+
 impl Relay {
     pub fn new(listen_port: u16, activity: Activity) -> Arc<Self> {
         Arc::new(Self {
@@ -138,31 +178,18 @@ impl Relay {
         lock(&self.links).keys().copied().collect()
     }
 
-    pub async fn run<S, F>(&self, lighthouse: usize, stream: S, signals: F) -> io::Error
-    where
-        S: AsyncRead + AsyncWrite + Send + 'static,
-        F: Fn(NodeId, SignalMessage),
-    {
-        let (mut reader, writer) = link::split(stream);
-        let (_attachment, outgoing) = self.attach(lighthouse);
-        let mut keepalive = tokio::time::interval(RELAY_KEEPALIVE);
-        let sending = link::send(writer, outgoing);
-        let receiving = self.receive(&mut reader, signals);
-        tokio::pin!(sending, receiving);
-
-        loop {
-            tokio::select! {
-                sent = &mut sending => {
-                    return match sent {
-                        Ok(()) => io::Error::other("another relay connection replaced this one"),
-                        Err(error) => error,
-                    };
-                },
-                error = &mut receiving => return error,
-                _ = keepalive.tick() => {
-                    self.enqueue(lighthouse, RelayFrame::Keepalive.encode());
-                },
-            }
+    pub fn attach(&self, lighthouse: usize) -> Attached<'_> {
+        let generation = self.attached.fetch_add(1, Ordering::Relaxed);
+        let (frames, outgoing) = mpsc::channel(QUEUE);
+        lock(&self.links).insert(lighthouse, Link { generation, frames });
+        let attachment = Attachment {
+            relay: self,
+            lighthouse,
+            generation,
+        };
+        Attached {
+            attachment,
+            outgoing,
         }
     }
 
@@ -201,18 +228,6 @@ impl Relay {
                 },
             }
         }
-    }
-
-    fn attach(&self, lighthouse: usize) -> (Attachment<'_>, mpsc::Receiver<Bytes>) {
-        let generation = self.attached.fetch_add(1, Ordering::Relaxed);
-        let (frames, receiver) = mpsc::channel(QUEUE);
-        lock(&self.links).insert(lighthouse, Link { generation, frames });
-        let attachment = Attachment {
-            relay: self,
-            lighthouse,
-            generation,
-        };
-        (attachment, receiver)
     }
 
     fn send(&self, peer: NodeId, payload: Bytes) {

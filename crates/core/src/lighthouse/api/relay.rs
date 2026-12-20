@@ -6,9 +6,7 @@ use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use bytes::Bytes;
-use compass_proto::{
-    NodeId, RELAY_KEEPALIVE, RELAY_PROTOCOL, RELAY_TIMEOUT, RelayFrame, SignalMessage,
-};
+use compass_proto::{NodeId, RELAY_PROTOCOL, RELAY_TIMEOUT, RelayFrame, SignalMessage};
 use futures_util::StreamExt as _;
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
@@ -105,7 +103,6 @@ async fn serve(state: AppState, id: NodeId, upgrade: OnUpgrade) {
     let (mut reader, writer) = link::split(stream);
     let (generation, outgoing) = state.relays.attach(id);
     let mut worlds = state.registry.subscribe();
-    let mut keepalive = tokio::time::interval(RELAY_KEEPALIVE);
     let sending = link::send(writer, outgoing);
     let receiving = receive(&state, id, &mut reader);
     tokio::pin!(sending, receiving);
@@ -126,7 +123,6 @@ async fn serve(state: AppState, id: NodeId, upgrade: OnUpgrade) {
                 };
             },
             reason = &mut receiving => break reason,
-            _ = keepalive.tick() => state.relays.forward(id, RelayFrame::Keepalive.encode()),
         }
     };
 
@@ -161,7 +157,10 @@ where
                 let frame = RelayFrame::Signal { peer: id, message }.encode();
                 state.relays.forward(peer, frame);
             },
-            Some(RelayFrame::Keepalive) => state.registry.touch(id),
+            Some(RelayFrame::Keepalive) => {
+                state.registry.touch(id);
+                state.relays.forward(id, RelayFrame::Keepalive.encode());
+            },
             None => return "the node sent an invalid frame",
         }
     }
