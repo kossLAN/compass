@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use boringtun::noise::Tunn;
 use boringtun::noise::rate_limiter::RateLimiter;
@@ -21,6 +22,8 @@ pub struct Peer {
 pub struct Session {
     pub tunn: Tunn,
     pub endpoint: Option<SocketAddr>,
+    pub established: Option<Instant>,
+    pub ticked: Instant,
 }
 
 impl Peer {
@@ -44,6 +47,8 @@ impl Peer {
             session: Mutex::new(Session {
                 tunn,
                 endpoint: spec.endpoint,
+                established: None,
+                ticked: Instant::now(),
             }),
         }
     }

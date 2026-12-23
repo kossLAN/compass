@@ -5,6 +5,7 @@ use boringtun::noise::{Tunn, TunnResult};
 
 use super::offload::Tun;
 use super::table::Table;
+use super::timers;
 use super::udp::Batch;
 use super::{DATA_OVERHEAD, HANDSHAKE_INIT_LEN, Shared};
 
@@ -37,6 +38,10 @@ pub async fn run(shared: Arc<Shared>, tun: Arc<Tun>, mtu: usize) -> io::Result<(
             encapsulate(&table, packet, &mut batch);
         }
 
+        if !batch.is_empty() {
+            shared.activity.note();
+        }
+
         shared.sockets.send(&batch).await;
         batch.clear();
     }
@@ -50,6 +55,7 @@ fn encapsulate(table: &Table, packet: &[u8], batch: &mut Batch) {
     let Some(endpoint) = session.endpoint else {
         return;
     };
+    timers::catch_up(&mut session, batch);
     let spare = batch.spare((packet.len() + DATA_OVERHEAD).max(HANDSHAKE_INIT_LEN));
 
     if let TunnResult::WriteToNetwork(datagram) = session.tunn.encapsulate(packet, spare) {

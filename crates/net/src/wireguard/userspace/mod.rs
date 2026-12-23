@@ -9,28 +9,28 @@ mod offload;
 mod outbound;
 mod stun;
 mod table;
+mod timers;
 mod udp;
 
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 pub use self::offload::Tun;
 pub use self::stun::UserspaceStun;
 use arc_swap::{ArcSwap, ArcSwapOption};
-use boringtun::noise::TunnResult;
 use boringtun::noise::rate_limiter::RateLimiter;
 use boringtun::x25519::{PublicKey as X25519PublicKey, StaticSecret};
 use compass_proto::{PrivateKey, PublicKey};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::MissedTickBehavior;
 
 use self::filter::Filter;
 use self::table::{Entry, Peer, Table};
-use self::udp::{Batch, Received, Sockets};
+use self::timers::Activity;
+use self::udp::{Received, Sockets};
 use crate::stun::Datagram;
 use crate::{DeviceState, MeshRules, NetError, PeerOp, PeerSpec, PeerState, Protect};
 
@@ -39,9 +39,6 @@ const HANDSHAKE_RATE_LIMIT: u64 = 100;
 const HANDSHAKE_INIT_LEN: usize = 148;
 const COOKIE_REPLY_LEN: usize = 64;
 const DATA_OVERHEAD: usize = 32;
-const TIMER_TICK: Duration = Duration::from_millis(250);
-const RATE_LIMIT_RESET: Duration = Duration::from_secs(1);
-const FLOW_SWEEP: Duration = Duration::from_secs(30);
 const STUN_QUEUE: usize = 64;
 
 pub trait Intercept: Send + Sync + 'static {
@@ -58,6 +55,7 @@ struct Shared {
     stun: mpsc::Sender<Datagram>,
     intercept: Option<Arc<dyn Intercept>>,
     filter: Filter,
+    activity: Activity,
 }
 
 impl Shared {
@@ -77,22 +75,6 @@ impl Shared {
 
         if self.stun.try_send(datagram).is_err() {
             tracing::debug!(%remote, "dropped a STUN datagram");
-        }
-    }
-
-    fn update_timers(&self, batch: &mut Batch) {
-        let table = self.table.load();
-
-        for peer in table.peers() {
-            let mut session = peer.session();
-
-            if let TunnResult::WriteToNetwork(datagram) =
-                session.tunn.update_timers(batch.spare(HANDSHAKE_INIT_LEN))
-                && let Some(endpoint) = session.endpoint
-            {
-                let len = datagram.len();
-                batch.commit(endpoint, len);
-            }
         }
     }
 }
@@ -129,6 +111,7 @@ impl UserspaceDevice {
             stun,
             intercept,
             filter: Filter::default(),
+            activity: Activity::default(),
         });
 
         let mut tasks = JoinSet::new();
@@ -141,7 +124,7 @@ impl UserspaceDevice {
             );
         }
 
-        spawn(&mut tasks, "timers", timers(Arc::clone(&shared)));
+        tasks.spawn(timers::run(Arc::clone(&shared)));
 
         Ok(Self {
             stun: Arc::new(UserspaceStun::new(Arc::downgrade(&shared), received)),
@@ -298,25 +281,4 @@ fn spawn(
             tracing::error!(task = name, %error, "userspace WireGuard task stopped");
         }
     });
-}
-
-async fn timers(shared: Arc<Shared>) -> io::Result<()> {
-    let mut tick = tokio::time::interval(TIMER_TICK);
-    let mut reset = tokio::time::interval(RATE_LIMIT_RESET);
-    let mut sweep = tokio::time::interval(FLOW_SWEEP);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    reset.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut batch = Batch::default();
-
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {
-                shared.update_timers(&mut batch);
-                shared.sockets.send(&batch).await;
-                batch.clear();
-            },
-            _ = reset.tick() => shared.rate_limiter.reset_count(),
-            _ = sweep.tick() => shared.filter.expire(),
-        }
-    }
 }

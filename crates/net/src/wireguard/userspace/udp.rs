@@ -135,6 +135,10 @@ impl Batch {
         self.commit(destination, payload.len());
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.datagrams.is_empty()
+    }
+
     pub fn clear(&mut self) {
         self.cursor = 0;
         self.datagrams.clear();

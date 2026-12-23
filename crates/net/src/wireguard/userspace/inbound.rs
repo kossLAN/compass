@@ -9,6 +9,7 @@ use tokio::net::UdpSocket;
 
 use super::offload::Writes;
 use super::table::{Peer, Table};
+use super::timers;
 use super::udp::{self, Batch, MAX_DATAGRAM, Received};
 use super::{COOKIE_REPLY_LEN, Shared};
 use crate::stun::is_stun;
@@ -69,6 +70,8 @@ fn receive<'a>(
             continue;
         }
 
+        shared.activity.note();
+
         let Some(peer) = route(shared, &table, source, datagram, batch) else {
             continue;
         };
@@ -81,6 +84,7 @@ fn receive<'a>(
         packet.resize(offset + datagram.len(), 0);
         let decrypted = &mut packet[offset..];
         let mut session = peer.session();
+        timers::catch_up(&mut session, batch);
 
         let inner = match session
             .tunn
