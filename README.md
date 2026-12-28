@@ -15,6 +15,10 @@ Machines connect to each other directly whenever they can.
   peers, so the lighthouse only forwards them.
 - **Exit nodes.** You can send your internet traffic through another node, directly or through
   a relay. While that node can't be reached, the traffic is blocked instead of leaking out.
+- **Plain WireGuard devices.** A phone or router that can't run compass joins with a stock
+  WireGuard config pointed at a lighthouse, which forwards its traffic to and from the mesh
+  under the same ACL. The lighthouse sees that traffic unencrypted, and the device gets no
+  mesh DNS.
 
 ## Setup
 

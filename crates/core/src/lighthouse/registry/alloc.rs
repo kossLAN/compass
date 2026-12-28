@@ -15,15 +15,22 @@ fn seed(key: &PublicKey) -> u128 {
 
 pub fn assign(
     config: &LighthouseConfig,
-    announced: &BTreeMap<NodeId, NodeInfo>,
+    present: &BTreeMap<NodeId, NodeInfo>,
 ) -> Option<BTreeMap<NodeId, Addresses>> {
     let network = &config.network;
-    let mut taken_v4 = BTreeSet::new();
-    let mut taken_v6 = BTreeSet::new();
-    announced
+    let pinned = || config.nodes.values().filter_map(|node| node.wireguard);
+    let mut taken_v4: BTreeSet<Ipv4Addr> = pinned().map(|addresses| addresses.v4).collect();
+    let mut taken_v6: BTreeSet<Ipv6Addr> = pinned().map(|addresses| addresses.v6).collect();
+    present
         .iter()
         .map(|(id, info)| {
-            let key = &config.nodes[id].key;
+            let node = &config.nodes[id];
+
+            if let Some(addresses) = node.wireguard {
+                return Some((*id, addresses));
+            }
+
+            let key = &node.key;
             let avoid = &info.avoid;
             let v4 = allocate_v4(network.ipv4, key, |address| {
                 taken_v4.contains(&address) || avoid.contains(&IpAddr::V4(address))

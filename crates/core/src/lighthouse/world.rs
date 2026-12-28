@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use compass_config::LighthouseConfig;
 use compass_config::acl::{Compiled, Subject, compile};
-use compass_proto::{NetMap, NetMapResponse, NodeId, Peer, SelfNode};
+use compass_proto::{NetMap, NetMapResponse, NodeId, PacketRule, Peer, SelfNode};
 use sha2::{Digest as _, Sha256};
 
 use crate::lighthouse::registry::{Names, Node, Registry};
@@ -63,10 +63,24 @@ impl World {
         self.config.nodes.contains_key(&id)
     }
 
+    pub fn config(&self) -> &LighthouseConfig {
+        &self.config
+    }
+
+    pub const fn nodes(&self) -> &BTreeMap<NodeId, Node> {
+        &self.nodes
+    }
+
     pub fn sees(&self, from: NodeId, to: NodeId) -> bool {
         self.access
             .access(from)
             .is_some_and(|access| access.visible.contains(&to))
+    }
+
+    pub fn inbound(&self, id: NodeId) -> &[PacketRule] {
+        self.access
+            .access(id)
+            .map_or(&[], |access| access.inbound.as_slice())
     }
 
     pub fn netmap(&self, id: NodeId) -> Option<&NetMapResponse> {
@@ -109,6 +123,7 @@ impl World {
             records: self.names.accepted(node.id),
             exit_node,
             os: node.info.os.clone(),
+            wireguard: self.config.nodes[&node.id].wireguard.is_some(),
         }
     }
 }

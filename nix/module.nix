@@ -18,6 +18,10 @@ let
     client.lighthouses or [ ]
   );
 
+  relaysWireguard = lib.any (node: node.wireguard or false) (
+    lib.attrValues (lighthouse.nodes or { })
+  );
+
   resolvconf = config.networking.resolvconf.enable || config.services.resolved.enable;
   resolvconfExe = lib.getExe' config.networking.resolvconf.package "resolvconf";
 in
@@ -86,7 +90,7 @@ in
       };
     };
 
-    boot.kernel.sysctl = lib.mkIf advertisesExitNode {
+    boot.kernel.sysctl = lib.mkIf (advertisesExitNode || relaysWireguard) {
       "net.ipv4.conf.all.forwarding" = lib.mkDefault true;
       "net.ipv6.conf.all.forwarding" = lib.mkDefault true;
     };

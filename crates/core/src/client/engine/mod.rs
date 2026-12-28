@@ -45,8 +45,14 @@ impl View {
             .flat_map(|mesh| mesh.netmap.peers.iter().map(move |peer| (mesh, peer)))
     }
 
+    fn compass_peers(&self) -> impl Iterator<Item = &Peer> {
+        self.peers()
+            .map(|(_, peer)| peer)
+            .filter(|peer| !peer.wireguard)
+    }
+
     fn lists(&self, key: &PublicKey) -> bool {
-        self.peers().any(|(_, peer)| peer.key == *key)
+        self.compass_peers().any(|peer| peer.key == *key)
     }
 }
 
@@ -225,11 +231,11 @@ impl Engine {
 
         self.direct.retain(|key, _| view.lists(key));
         self.relay
-            .set_peers(&view.peers().map(|(_, peer)| peer.id).collect());
+            .set_peers(&view.compass_peers().map(|peer| peer.id).collect());
 
         let mut ice_peers: BTreeMap<PublicKey, IcePeer> = BTreeMap::new();
 
-        for (_, peer) in view.peers() {
+        for peer in view.compass_peers() {
             ice_peers.entry(peer.key).or_insert_with(|| IcePeer {
                 id: peer.id,
                 key: peer.key,
@@ -484,6 +490,7 @@ impl Engine {
                     online: view.attached.contains_key(&peer.key),
                     exit_node: peer.exit_node,
                     os: peer.os.clone(),
+                    wireguard: peer.wireguard,
                     path,
                     last_handshake_secs: counters
                         .and_then(|counters| counters.last_handshake)

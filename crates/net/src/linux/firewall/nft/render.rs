@@ -5,9 +5,8 @@ use std::net::IpAddr;
 use compass_proto::{DNS_PORT, PacketRule, PortRange, Proto};
 use ipnet::IpNet;
 
-use super::reset;
-use crate::linux::TABLE;
-use crate::linux::firewall::{Family, NodeRules};
+use super::{HUB_TABLE, NODE_TABLE, reset};
+use crate::linux::firewall::{Family, HubRules, NodeRules};
 
 impl Family {
     const fn suffix(self) -> &'static str {
@@ -49,13 +48,21 @@ impl Hook {
     }
 }
 
-#[derive(Default)]
 struct Table {
+    name: &'static str,
     sets: String,
     chains: String,
 }
 
 impl Table {
+    const fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            sets: String::new(),
+            chains: String::new(),
+        }
+    }
+
     fn set(&mut self, name: &str, family: Family, nets: &[IpNet]) -> Option<String> {
         let elements: Vec<String> = nets
             .iter()
@@ -93,8 +100,9 @@ impl Table {
 
     fn finish(self) -> String {
         format!(
-            "{}table inet {TABLE} {{\n{}{}}}\n",
-            reset(),
+            "{}table inet {} {{\n{}{}}}\n",
+            reset(self.name),
+            self.name,
             self.sets,
             self.chains
         )
@@ -178,8 +186,8 @@ fn protocol_match(protos: &[Proto], ports: &[PortRange], family: Family) -> Matc
     }
 }
 
-pub fn render(rules: &NodeRules) -> String {
-    let mut table = Table::default();
+pub fn node(rules: &NodeRules) -> String {
+    let mut table = Table::new(NODE_TABLE);
     let interface = format!("\"{}\"", rules.interface);
 
     let mut mesh = vec!["ct state invalid drop".to_owned()];
@@ -253,6 +261,50 @@ pub fn render(rules: &NodeRules) -> String {
     }
 
     table.chain("mesh", None, &mesh);
+    table.finish()
+}
+
+pub fn hub(rules: &HubRules) -> String {
+    let mut table = Table::new(HUB_TABLE);
+    let interface = format!("\"{}\"", rules.interface);
+    let mut hub = vec![
+        "ct state invalid drop".to_owned(),
+        format!("oifname != {interface} drop"),
+        "ct state established,related accept".to_owned(),
+    ];
+
+    for (index, node) in rules.wireguard.iter().enumerate() {
+        for (rule_index, rule) in node.inbound.iter().enumerate() {
+            let name = format!("wireguard{index}_rule{rule_index}");
+            hub.extend(render_packet_rule(&mut table, &name, &node.addresses, rule));
+        }
+    }
+
+    let addresses: Vec<IpNet> = rules
+        .wireguard
+        .iter()
+        .flat_map(|node| node.addresses.iter().copied().map(IpNet::from))
+        .collect();
+
+    for family in Family::ALL {
+        if let Some(set) = table.set("wireguard", family, &addresses) {
+            let ip = family.selector();
+            hub.push(format!("{ip} daddr @{set} drop"));
+            hub.push(format!("{ip} saddr @{set} accept"));
+        }
+    }
+
+    hub.push("counter drop".to_owned());
+
+    table.chain(
+        "forward",
+        Some(Hook::Forward),
+        &[
+            format!("iifname {interface} jump hub"),
+            format!("oifname {interface} drop"),
+        ],
+    );
+    table.chain("hub", None, &hub);
     table.finish()
 }
 

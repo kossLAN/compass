@@ -10,7 +10,7 @@ use rtnetlink::packet_route::route::{
 };
 
 use super::link::Links;
-use super::{ESRCH, PROTOCOL, ignore_gone};
+use super::{ESRCH, Owner, ignore_gone};
 use crate::{NetError, RouteSpec};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,7 +21,11 @@ struct RouteKey {
     table: u32,
 }
 
-pub async fn sync(links: &Links, desired: &BTreeSet<RouteSpec>) -> Result<(), NetError> {
+pub async fn sync(
+    links: &Links,
+    owner: Owner,
+    desired: &BTreeSet<RouteSpec>,
+) -> Result<(), NetError> {
     let mut indices = BTreeMap::new();
 
     for route in desired {
@@ -43,7 +47,7 @@ pub async fn sync(links: &Links, desired: &BTreeSet<RouteSpec>) -> Result<(), Ne
     let handle = links.handle();
     let mut present = BTreeSet::new();
 
-    for message in owned(links).await? {
+    for message in owned(links, owner).await? {
         let key = key_of(&message);
 
         if key.as_ref().is_some_and(|key| wanted.contains(key)) {
@@ -62,7 +66,7 @@ pub async fn sync(links: &Links, desired: &BTreeSet<RouteSpec>) -> Result<(), Ne
     for key in wanted.difference(&present) {
         handle
             .route()
-            .add(build(key)?)
+            .add(build(key, owner)?)
             .execute()
             .await
             .map_err(NetError::rtnetlink)?;
@@ -71,7 +75,7 @@ pub async fn sync(links: &Links, desired: &BTreeSet<RouteSpec>) -> Result<(), Ne
     Ok(())
 }
 
-async fn owned(links: &Links) -> Result<Vec<RouteMessage>, NetError> {
+async fn owned(links: &Links, owner: Owner) -> Result<Vec<RouteMessage>, NetError> {
     let mut routes = Vec::new();
 
     for query in [
@@ -89,7 +93,7 @@ async fn owned(links: &Links) -> Result<Vec<RouteMessage>, NetError> {
         routes.extend(
             messages
                 .into_iter()
-                .filter(|message| message.header.protocol == RouteProtocol::from(PROTOCOL)),
+                .filter(|message| message.header.protocol == RouteProtocol::from(owner.protocol())),
         );
     }
 
@@ -137,14 +141,14 @@ fn key_of(message: &RouteMessage) -> Option<RouteKey> {
     })
 }
 
-fn build(key: &RouteKey) -> Result<RouteMessage, NetError> {
+fn build(key: &RouteKey, owner: Owner) -> Result<RouteMessage, NetError> {
     let invalid = |error| NetError::Protocol(format!("invalid route {}: {error}", key.destination));
     let mut builder = RouteMessageBuilder::<IpAddr>::new()
         .destination_prefix(key.destination.addr(), key.destination.prefix_len())
         .map_err(invalid)?
         .output_interface(key.interface)
         .table_id(key.table)
-        .protocol(RouteProtocol::from(PROTOCOL));
+        .protocol(RouteProtocol::from(owner.protocol()));
 
     if let Some(source) = key.source {
         builder = builder.pref_source(source).map_err(invalid)?;

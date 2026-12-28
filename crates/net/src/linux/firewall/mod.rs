@@ -5,6 +5,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::process::Stdio;
 
+use compass_proto::PacketRule;
 use ipnet::IpNet;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
@@ -16,6 +17,18 @@ pub struct NodeRules {
     pub interface: String,
     pub meshes: Vec<MeshRules>,
     pub local_dns: Option<IpAddr>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubRules {
+    pub interface: String,
+    pub wireguard: Vec<WireguardNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireguardNode {
+    pub addresses: Vec<IpAddr>,
+    pub inbound: Vec<PacketRule>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +63,20 @@ impl Firewall {
         match self {
             Self::Nftables => nft::remove().await,
             Self::Iptables => iptables::remove().await,
+        }
+    }
+
+    pub async fn apply_hub(self, rules: &HubRules) -> Result<(), NetError> {
+        match self {
+            Self::Nftables => nft::apply_hub(rules).await,
+            Self::Iptables => iptables::apply_hub(rules).await,
+        }
+    }
+
+    pub async fn remove_hub(self) -> Result<(), NetError> {
+        match self {
+            Self::Nftables => nft::remove_hub().await,
+            Self::Iptables => iptables::remove_hub().await,
         }
     }
 }

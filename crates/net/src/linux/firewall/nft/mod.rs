@@ -1,13 +1,14 @@
 mod render;
 
-use super::{NodeRules, run};
+use super::{HubRules, NodeRules, run};
 use crate::NetError;
-use crate::linux::TABLE;
 
 const NFT: &str = "nft";
+const NODE_TABLE: &str = "compass";
+const HUB_TABLE: &str = "compass-hub";
 
-fn reset() -> String {
-    format!("table inet {TABLE}\ndelete table inet {TABLE}\n")
+fn reset(table: &str) -> String {
+    format!("table inet {table}\ndelete table inet {table}\n")
 }
 
 pub async fn available() -> Result<(), NetError> {
@@ -16,11 +17,22 @@ pub async fn available() -> Result<(), NetError> {
 }
 
 pub async fn apply(rules: &NodeRules) -> Result<(), NetError> {
-    run(NFT, &["-f", "-"], Some(&render::render(rules))).await?;
-    Ok(())
+    load(&render::node(rules)).await
 }
 
 pub async fn remove() -> Result<(), NetError> {
-    run(NFT, &["-f", "-"], Some(&reset())).await?;
+    load(&reset(NODE_TABLE)).await
+}
+
+pub async fn apply_hub(rules: &HubRules) -> Result<(), NetError> {
+    load(&render::hub(rules)).await
+}
+
+pub async fn remove_hub() -> Result<(), NetError> {
+    load(&reset(HUB_TABLE)).await
+}
+
+async fn load(script: &str) -> Result<(), NetError> {
+    run(NFT, &["-f", "-"], Some(script)).await?;
     Ok(())
 }

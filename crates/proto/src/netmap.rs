@@ -203,6 +203,8 @@ pub struct Peer {
     pub exit_node: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<Os>,
+    #[serde(default)]
+    pub wireguard: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

@@ -124,6 +124,28 @@ tags = ["tag:web"]
 # This machine may be used as an exit node, if it offers to be one.
 exit_node = true
 
+# A device that can't run compass, like a phone or a router, joins with plain WireGuard. Point
+# it at one lighthouse's hub and give it these addresses as its own:
+#
+#   [Interface]
+#   PrivateKey = <the device's key>
+#   Address = 100.64.0.10/32, fd26:d40f:838e::10/128
+#
+#   [Peer]
+#   PublicKey = <the hub's public key>
+#   Endpoint = lighthouse.example.com:51820
+#   AllowedIPs = 100.64.0.0/10, fd26:d40f:838e::/48
+#   PersistentKeepalive = 25
+#
+# The lighthouse forwards its traffic to and from the mesh under the same acl, so the
+# lighthouse sees that traffic unencrypted and needs IP forwarding on. The device gets no mesh
+# DNS, and every other node is reached through the lighthouse.
+[lighthouse.nodes.phone]
+public_key = "9G/9+4fUo16O3pv7VGm3mIJJaY+YINW2GN5Gy2cHeyY="
+owner = "alice"
+wireguard = true
+addresses = ["100.64.0.10", "fd26:d40f:838e::10"]
+
 [lighthouse.groups]
 admins = ["alice"]
 

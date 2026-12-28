@@ -4,6 +4,7 @@ mod linux;
 mod readiness;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::SystemTime;
 
@@ -63,6 +64,7 @@ pub struct PeerPlan {
     pub path: Path,
     pub relay: Option<usize>,
     pub proxy: Option<SocketAddr>,
+    pub wireguard: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,8 +97,22 @@ impl Plan {
 
     fn peer_specs(&self) -> Vec<PeerSpec> {
         let exit_peer = self.exit_peer();
+        let hubs = self.hubs.iter().enumerate().map(|(index, hub)| {
+            let relayed = self
+                .peers
+                .iter()
+                .filter(|peer| peer.wireguard && peer.relay == Some(index))
+                .flat_map(|peer| peer.addresses.iter().copied().map(IpNet::from));
+            PeerSpec {
+                key: hub.key,
+                endpoint: hub.endpoint,
+                allowed_ips: iter::once(hub.address()).chain(relayed).collect(),
+            }
+        });
+
         self.peers
             .iter()
+            .filter(|peer| !peer.wireguard)
             .map(|peer| {
                 let mut allowed_ips: Vec<IpNet> =
                     peer.addresses.iter().copied().map(IpNet::from).collect();
@@ -116,11 +132,7 @@ impl Plan {
                     allowed_ips,
                 }
             })
-            .chain(self.hubs.iter().map(|hub| PeerSpec {
-                key: hub.key,
-                endpoint: hub.endpoint,
-                allowed_ips: vec![hub.address()],
-            }))
+            .chain(hubs)
             .collect()
     }
 

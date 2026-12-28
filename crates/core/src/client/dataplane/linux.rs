@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use compass_config::InterfaceConfig;
 use compass_net::{
-    Dataplane, DeviceSpec, Firewall, LocalAddress, NetError, NetworkEvents, NodeRules, RouteSpec,
-    RuleSpec, Stun, Wireguard,
+    Dataplane, DeviceSpec, Firewall, LocalAddress, NetError, NetworkEvents, NodeRules, Owner,
+    RouteSpec, RuleSpec, Stun, Wireguard,
 };
 use compass_proto::{Os, PrivateKey};
 use ipnet::IpNet;
@@ -31,7 +31,7 @@ pub struct LinuxPlatform {
 impl LinuxPlatform {
     pub fn new() -> Result<Self, NetError> {
         Ok(Self {
-            dataplane: Arc::new(Dataplane::new()?),
+            dataplane: Arc::new(Dataplane::new(Owner::Client)?),
             networks: NetworkEvents::subscribe()?,
         })
     }
@@ -298,6 +298,7 @@ impl Plan {
                 priority: MAIN_PRIORITY,
                 ipv6,
                 table: MAIN_TABLE,
+                input: None,
                 destination: None,
                 unless_fwmark: None,
                 suppress_prefix_length: Some(0),
@@ -306,6 +307,7 @@ impl Plan {
                 priority: EXIT_PRIORITY,
                 ipv6,
                 table: EXIT_TABLE,
+                input: None,
                 destination: None,
                 unless_fwmark: Some(FWMARK),
                 suppress_prefix_length: None,

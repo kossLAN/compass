@@ -59,6 +59,20 @@
           tags = [ "tag:web" ];
           exit_node = true;
         };
+        # A phone that only speaks plain WireGuard. Its config points at this hub with these
+        # addresses as its own, AllowedIPs set to the two mesh ranges and a
+        # PersistentKeepalive of 25 (see compassd.toml). The lighthouse forwards its traffic
+        # under the same acl, so it sees that traffic unencrypted, and the module turns IP
+        # forwarding on for it.
+        phone = {
+          public_key = "9G/9+4fUo16O3pv7VGm3mIJJaY+YINW2GN5Gy2cHeyY=";
+          owner = "alice";
+          wireguard = true;
+          addresses = [
+            "100.64.0.10"
+            "fd26:d40f:838e::10"
+          ];
+        };
       };
 
       # Groups of users. A user is whoever is named as the `owner` of a node.

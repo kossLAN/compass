@@ -42,6 +42,12 @@ pub struct ReconcileReport {
 }
 
 impl Registry {
+    pub fn new(config: &LighthouseConfig) -> Self {
+        let mut registry = Self::default();
+        registry.forget_announced(config);
+        registry
+    }
+
     pub const fn nodes(&self) -> &BTreeMap<NodeId, Node> {
         &self.nodes
     }
@@ -54,7 +60,11 @@ impl Registry {
     ) -> Result<bool, AnnounceError> {
         validate(&info)?;
 
-        if !config.nodes.contains_key(&id) {
+        if config
+            .nodes
+            .get(&id)
+            .is_none_or(|node| node.wireguard.is_some())
+        {
             return Err(AnnounceError::Unlisted);
         }
 
@@ -69,18 +79,24 @@ impl Registry {
     }
 
     pub fn reconcile(&mut self, config: &LighthouseConfig) -> ReconcileReport {
-        let (announced, removed): (BTreeMap<_, _>, BTreeMap<_, _>) = self
-            .announced
-            .clone()
-            .into_iter()
-            .partition(|(id, _)| config.nodes.contains_key(id));
+        let (announced, removed): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            self.announced.clone().into_iter().partition(|(id, _)| {
+                config
+                    .nodes
+                    .get(id)
+                    .is_some_and(|node| node.wireguard.is_none())
+            });
         let previous: BTreeMap<NodeId, Addresses> = self
             .nodes
             .iter()
             .map(|(id, node)| (*id, node.addresses))
             .collect();
-        self.replace(config, announced)
-            .expect("fewer nodes always fit in the prefix");
+        // newly pinned addresses can take the room an announced node had, and such nodes
+        // simply announce again and get whatever is left
+        if self.replace(config, announced).is_err() {
+            self.forget_announced(config);
+        }
+
         let readdressed = self
             .nodes
             .values()
@@ -97,15 +113,24 @@ impl Registry {
         }
     }
 
+    fn forget_announced(&mut self, config: &LighthouseConfig) {
+        self.replace(config, BTreeMap::new())
+            .expect("pinned addresses are distinct and inside the prefix");
+    }
+
     fn replace(
         &mut self,
         config: &LighthouseConfig,
         announced: BTreeMap<NodeId, NodeInfo>,
     ) -> Result<(), AnnounceError> {
-        let addresses =
-            alloc::assign(config, &announced).ok_or(AnnounceError::AddressesExhausted)?;
-        let hostnames = names::hostnames(config, &announced);
-        self.nodes = announced
+        let present: BTreeMap<NodeId, NodeInfo> = announced
+            .clone()
+            .into_iter()
+            .chain(wireguard_nodes(config))
+            .collect();
+        let addresses = alloc::assign(config, &present).ok_or(AnnounceError::AddressesExhausted)?;
+        let hostnames = names::hostnames(config, &present);
+        self.nodes = present
             .iter()
             .map(|(id, info)| {
                 let node = Node {
@@ -121,6 +146,25 @@ impl Registry {
         self.announced = announced;
         Ok(())
     }
+}
+
+fn wireguard_nodes(config: &LighthouseConfig) -> impl Iterator<Item = (NodeId, NodeInfo)> {
+    config
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.wireguard.is_some())
+        .map(|(id, node)| {
+            let hostname = DnsName::sanitize_label(&node.name)
+                .unwrap_or_else(|| "node".parse().expect("valid label"));
+            let info = NodeInfo {
+                hostname,
+                records: Vec::new(),
+                advertise_exit_node: false,
+                avoid: Vec::new(),
+                os: None,
+            };
+            (*id, info)
+        })
 }
 
 fn validate(info: &NodeInfo) -> Result<(), AnnounceError> {

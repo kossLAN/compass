@@ -2,7 +2,7 @@ mod render;
 
 use std::iter;
 
-use super::{Family, NodeRules, run};
+use super::{Family, HubRules, NodeRules, run};
 use crate::NetError;
 
 #[derive(Clone, Copy)]
@@ -46,15 +46,27 @@ const NAT: Table = Table {
     chains: &[POSTROUTING.chain],
 };
 
+const HUB: Hook = Hook {
+    builtin: "FORWARD",
+    chain: "compass-hub",
+};
+
+const HUB_FILTER: Table = Table {
+    name: "filter",
+    hooks: &[HUB],
+    chains: &[HUB.chain],
+};
+
 struct Jump {
     hook: Hook,
     count: usize,
-    first: bool,
+    leading: bool,
 }
 
 impl Jump {
     fn parse(hook: Hook, listing: &str) -> Self {
         let jump = format!("-A {} -j {}", hook.builtin, hook.chain);
+        let ours = format!("-A {} -j compass-", hook.builtin);
         let rules: Vec<&str> = listing
             .lines()
             .filter(|line| line.starts_with("-A "))
@@ -63,12 +75,15 @@ impl Jump {
         Self {
             hook,
             count: rules.iter().filter(|rule| **rule == jump).count(),
-            first: rules.first().is_some_and(|rule| *rule == jump),
+            leading: rules
+                .iter()
+                .position(|rule| *rule == jump)
+                .is_some_and(|at| rules[..at].iter().all(|rule| rule.starts_with(&ours))),
         }
     }
 
     const fn settled(&self) -> bool {
-        self.first && self.count == 1
+        self.leading && self.count == 1
     }
 
     fn deletes(&self) -> impl Iterator<Item = String> {
@@ -134,6 +149,24 @@ pub async fn remove() -> Result<(), NetError> {
     for family in Family::ALL {
         let jumps = Jumps::read(family).await?;
         restore(family, &render::remove(&jumps)).await?;
+    }
+
+    Ok(())
+}
+
+pub async fn apply_hub(rules: &HubRules) -> Result<(), NetError> {
+    for family in Family::ALL {
+        let jumps = read_jumps(family, &HUB_FILTER).await?;
+        restore(family, &render::apply_hub(rules, family, &jumps)).await?;
+    }
+
+    Ok(())
+}
+
+pub async fn remove_hub() -> Result<(), NetError> {
+    for family in Family::ALL {
+        let jumps = read_jumps(family, &HUB_FILTER).await?;
+        restore(family, &render::remove_hub(&jumps)).await?;
     }
 
     Ok(())

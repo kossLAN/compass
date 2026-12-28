@@ -77,7 +77,7 @@ pub fn spawn(
     config: Arc<LighthouseConfig>,
     cancel: CancellationToken,
 ) -> (RegistryHandle, tokio::task::JoinHandle<()>) {
-    let registry = Registry::default();
+    let registry = Registry::new(&config);
     let liveness = Liveness::default();
     let world = World::build(Arc::clone(&config), &registry, &liveness);
     let (world_sender, world_receiver) = watch::channel(Arc::new(world));

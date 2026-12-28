@@ -176,6 +176,8 @@ fn print_status(report: &StatusReport) -> anyhow::Result<()> {
 
             let name = if peer.exit_node {
                 format!("{} (exit)", peer.fqdn)
+            } else if peer.wireguard {
+                format!("{} (wireguard)", peer.fqdn)
             } else {
                 peer.fqdn.clone()
             };

@@ -4,9 +4,10 @@ pub use self::raw::RawLighthouseConfig;
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 use std::path::PathBuf;
 
-use compass_proto::{MAX_LABEL_LEN, MAX_NAME_LEN, Network, NodeId, PublicKey};
+use compass_proto::{Addresses, MAX_LABEL_LEN, MAX_NAME_LEN, Network, NodeId, PublicKey};
 
 use self::raw::{RawHub, RawNetwork, RawNode};
 use crate::ConfigError;
@@ -37,6 +38,8 @@ pub struct NodeConfig {
     pub owner: Option<String>,
     pub tags: Vec<Tag>,
     pub exit_node: bool,
+    // a plain WireGuard node's fixed addresses, which the hub relays for
+    pub wireguard: Option<Addresses>,
 }
 
 impl LighthouseConfig {
@@ -70,7 +73,7 @@ impl LighthouseConfig {
 
     pub(crate) fn from_raw(raw: RawLighthouseConfig) -> Result<Self, ConfigError> {
         let network = network_from_raw(raw.network)?;
-        let nodes = nodes_from_raw(raw.nodes)?;
+        let nodes = nodes_from_raw(raw.nodes, &network)?;
         let policy = Policy::new(raw.groups, raw.acl, &network.domain)?;
 
         Ok(Self {
@@ -97,11 +100,22 @@ impl LighthouseConfig {
 
 fn nodes_from_raw(
     raw: BTreeMap<String, RawNode>,
+    network: &Network,
 ) -> Result<BTreeMap<NodeId, NodeConfig>, ConfigError> {
     let mut nodes = BTreeMap::new();
+    let mut pinned: BTreeMap<IpAddr, String> = BTreeMap::new();
 
     for (name, node) in raw {
-        let node = NodeConfig::from_raw(name, node)?;
+        let node = NodeConfig::from_raw(name, node, network)?;
+
+        for address in node.wireguard.iter().flat_map(Addresses::iter) {
+            if let Some(other) = pinned.insert(address, node.name.clone()) {
+                return Err(ConfigError::invalid(
+                    format!("lighthouse.nodes.{}.addresses", node.name),
+                    format!("{address} is already lighthouse.nodes.{other}'s"),
+                ));
+            }
+        }
 
         match nodes.entry(NodeId::of(&node.key)) {
             Entry::Vacant(entry) => {
@@ -180,7 +194,7 @@ impl HubConfig {
 }
 
 impl NodeConfig {
-    fn from_raw(name: String, raw: RawNode) -> Result<Self, ConfigError> {
+    fn from_raw(name: String, raw: RawNode, network: &Network) -> Result<Self, ConfigError> {
         let field = |suffix: &str| format!("lighthouse.nodes.{name}{suffix}");
         let valid_name = name
             .bytes()
@@ -202,12 +216,53 @@ impl NodeConfig {
             ));
         }
 
+        if raw.wireguard && raw.exit_node {
+            return Err(ConfigError::invalid(
+                field(".exit_node"),
+                "a plain WireGuard node cannot be an exit node",
+            ));
+        }
+
+        let wireguard = if raw.wireguard {
+            let addresses = pinned_addresses(&raw.addresses, network)
+                .map_err(|reason| ConfigError::invalid(field(".addresses"), reason))?;
+            Some(addresses)
+        } else if raw.addresses.is_empty() {
+            None
+        } else {
+            return Err(ConfigError::invalid(
+                field(".addresses"),
+                "only plain WireGuard nodes have fixed addresses; set wireguard = true",
+            ));
+        };
+
         Ok(Self {
             name,
             key: raw.public_key,
             owner: raw.owner,
             tags: raw.tags,
             exit_node: raw.exit_node,
+            wireguard,
         })
     }
+}
+
+fn pinned_addresses(addresses: &[IpAddr], network: &Network) -> Result<Addresses, String> {
+    let (v4, v6): (Vec<IpAddr>, Vec<IpAddr>) = addresses.iter().copied().partition(IpAddr::is_ipv4);
+
+    let ([IpAddr::V4(v4)], [IpAddr::V6(v6)]) = (v4.as_slice(), v6.as_slice()) else {
+        return Err("a plain WireGuard node needs exactly one IPv4 and one IPv6 address".into());
+    };
+
+    let host_v4 = *v4 > network.ipv4.network() && *v4 < network.ipv4.broadcast();
+    let host_v6 = network.ipv6.contains(v6) && *v6 != network.ipv6.network();
+
+    if !(host_v4 && host_v6) {
+        return Err(format!(
+            "{v4} and {v6} must be host addresses inside {} and {}",
+            network.ipv4, network.ipv6
+        ));
+    }
+
+    Ok(Addresses { v4: *v4, v6: *v6 })
 }

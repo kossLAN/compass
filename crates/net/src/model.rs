@@ -60,6 +60,7 @@ pub struct RuleSpec {
     pub priority: u32,
     pub ipv6: bool,
     pub table: u32,
+    pub input: Option<String>,
     pub destination: Option<IpNet>,
     pub unless_fwmark: Option<u32>,
     pub suppress_prefix_length: Option<u8>,

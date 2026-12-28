@@ -47,8 +47,6 @@ pub enum ReloadError {
     NeedsRestart(&'static str),
     #[error(transparent)]
     HubKey(#[from] HubKeyListed),
-    #[error("updating the hub's WireGuard peers: {0}")]
-    Hub(NetError),
     #[error("the lighthouse is shutting down")]
     Stopped,
 }
@@ -60,10 +58,11 @@ pub struct HubKeyListed(String);
 pub struct Lighthouse {
     config: LighthouseConfig,
     registry: RegistryHandle,
-    hub: Hub,
+    hub_key: PublicKey,
     cancel: CancellationToken,
     tasks: TaskTracker,
     actor: JoinHandle<()>,
+    hub: JoinHandle<()>,
     server: JoinHandle<io::Result<()>>,
 }
 
@@ -101,8 +100,9 @@ impl Lighthouse {
         let state = api::AppState::new(registry.clone(), cancel.clone(), tasks.clone());
         tasks.spawn(api::maintain(state.clone(), cancel.clone()));
         let server = tokio::spawn(serve(listener, api::router(state), cancel.clone()));
+        let hub_key = hub.key();
         tracing::info!(
-            key = %hub.key(),
+            key = %hub_key,
             port = config.hub.listen_port,
             nodes = config.nodes.len(),
             "lighthouse listening"
@@ -110,8 +110,9 @@ impl Lighthouse {
 
         Ok(Self {
             config,
+            hub_key,
+            hub: tokio::spawn(hub.run(registry.clone())),
             registry,
-            hub,
             cancel,
             tasks,
             actor,
@@ -127,10 +128,9 @@ impl Lighthouse {
             return Err(ReloadError::NeedsRestart(setting));
         }
 
-        check_hub_key(&config, &self.hub.key())?;
+        check_hub_key(&config, &self.hub_key)?;
         warn_unknown_tags(&config);
 
-        self.hub.sync(&config).await.map_err(ReloadError::Hub)?;
         let report = self
             .registry
             .reload(config.clone())
@@ -140,7 +140,7 @@ impl Lighthouse {
         Ok(report)
     }
 
-    pub async fn shutdown(mut self) -> io::Result<()> {
+    pub async fn shutdown(self) -> io::Result<()> {
         self.cancel.cancel();
         let served = self
             .server
@@ -150,7 +150,7 @@ impl Lighthouse {
         self.tasks.close();
         self.tasks.wait().await;
         let _ = self.actor.await;
-        self.hub.stop().await;
+        let _ = self.hub.await;
         served
     }
 }

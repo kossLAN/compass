@@ -11,13 +11,27 @@ mod wireguard;
 
 pub use self::dataplane::Dataplane;
 pub use self::events::NetworkEvents;
-pub use self::firewall::{Firewall, NodeRules};
+pub use self::firewall::{Firewall, HubRules, NodeRules, WireguardNode};
 pub use self::kernel::KernelStun;
 pub use self::wireguard::Wireguard;
 use crate::NetError;
 
-const PROTOCOL: u8 = 82;
-const TABLE: &str = "compass";
+// routes and rules carry their owner as the routing protocol, so a client and a lighthouse on
+// one host only ever touch their own
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    Client,
+    Lighthouse,
+}
+
+impl Owner {
+    const fn protocol(self) -> u8 {
+        match self {
+            Self::Client => 82,
+            Self::Lighthouse => 83,
+        }
+    }
+}
 
 const ENOENT: i32 = 2;
 const ESRCH: i32 = 3;

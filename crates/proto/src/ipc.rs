@@ -102,6 +102,8 @@ pub struct PeerStatus {
     pub exit_node: bool,
     #[serde(default)]
     pub os: Option<Os>,
+    #[serde(default)]
+    pub wireguard: bool,
     pub path: PathKind,
     pub last_handshake_secs: Option<u64>,
     pub rx_bytes: u64,

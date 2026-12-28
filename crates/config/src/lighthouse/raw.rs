@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use compass_proto::{DnsName, MIN_MTU, PublicKey};
@@ -51,6 +52,10 @@ pub struct RawNode {
     pub tags: Vec<Tag>,
     #[serde(default)]
     pub exit_node: bool,
+    #[serde(default)]
+    pub wireguard: bool,
+    #[serde(default)]
+    pub addresses: Vec<IpAddr>,
 }
 
 const fn default_mtu() -> u16 {

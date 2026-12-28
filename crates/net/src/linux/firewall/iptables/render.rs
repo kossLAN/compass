@@ -5,8 +5,8 @@ use std::net::IpAddr;
 use compass_proto::{DNS_PORT, PacketRule, PortRange, Proto};
 use ipnet::IpNet;
 
-use super::{FILTER, FORWARD, INPUT, Jump, Jumps, MESH, NAT, POSTROUTING, Table};
-use crate::linux::firewall::{Family, NodeRules};
+use super::{FILTER, FORWARD, HUB, HUB_FILTER, INPUT, Jump, Jumps, MESH, NAT, POSTROUTING, Table};
+use crate::linux::firewall::{Family, HubRules, NodeRules};
 
 pub fn apply(rules: &NodeRules, family: Family, jumps: &Jumps) -> String {
     let mut script = String::new();
@@ -23,6 +23,18 @@ pub fn remove(jumps: &Jumps) -> String {
     let mut script = String::new();
     write_table(&mut script, &FILTER, teardown(&FILTER, &jumps.filter));
     write_table(&mut script, &NAT, teardown(&NAT, &jumps.nat));
+    script
+}
+
+pub fn apply_hub(rules: &HubRules, family: Family, jumps: &[Jump]) -> String {
+    let mut script = String::new();
+    write_table(&mut script, &HUB_FILTER, settle(jumps, hub(rules, family)));
+    script
+}
+
+pub fn remove_hub(jumps: &[Jump]) -> String {
+    let mut script = String::new();
+    write_table(&mut script, &HUB_FILTER, teardown(&HUB_FILTER, jumps));
     script
 }
 
@@ -112,7 +124,7 @@ fn filter(rules: &NodeRules, family: Family) -> Vec<String> {
 
     for mesh in &rules.meshes {
         for rule in &mesh.inbound {
-            commands.extend(packet_rule(family, &mesh.addresses, rule));
+            commands.extend(packet_rule(MESH, family, &mesh.addresses, rule));
         }
     }
 
@@ -153,7 +165,49 @@ fn exit_clients(rules: &NodeRules, family: Family) -> impl Iterator<Item = &IpNe
         .filter(move |net| family.matches(net))
 }
 
-fn packet_rule(family: Family, addresses: &[IpAddr], rule: &PacketRule) -> Vec<String> {
+fn hub(rules: &HubRules, family: Family) -> Vec<String> {
+    let interface = &rules.interface;
+    let chain = HUB.chain;
+    let mut commands = vec![
+        format!("-A {chain} -o {interface} ! -i {interface} -j DROP"),
+        format!("-A {chain} ! -i {interface} -j RETURN"),
+        format!("-A {chain} -m conntrack --ctstate INVALID -j DROP"),
+        format!("-A {chain} ! -o {interface} -j DROP"),
+        format!("-A {chain} -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN"),
+    ];
+
+    for node in &rules.wireguard {
+        for rule in &node.inbound {
+            commands.extend(packet_rule(chain, family, &node.addresses, rule));
+        }
+    }
+
+    let addresses: Vec<IpAddr> = rules
+        .wireguard
+        .iter()
+        .flat_map(|node| node.addresses.iter().copied())
+        .filter(|address| family.holds(*address))
+        .collect();
+    commands.extend(
+        addresses
+            .iter()
+            .map(|address| format!("-A {chain} -d {address} -j DROP")),
+    );
+    commands.extend(
+        addresses
+            .iter()
+            .map(|address| format!("-A {chain} -s {address} -j RETURN")),
+    );
+    commands.push(format!("-A {chain} -j DROP"));
+    commands
+}
+
+fn packet_rule(
+    chain: &str,
+    family: Family,
+    addresses: &[IpAddr],
+    rule: &PacketRule,
+) -> Vec<String> {
     let protocols = protocol_matches(&rule.protos, &rule.ports, family);
     let mut commands = Vec::new();
 
@@ -161,7 +215,7 @@ fn packet_rule(family: Family, addresses: &[IpAddr], rule: &PacketRule) -> Vec<S
         for source in rule.src.iter().filter(|net| family.matches(net)) {
             for protocol in &protocols {
                 commands.push(format!(
-                    "-A {MESH} -d {destination} -s {source}{protocol} -j RETURN"
+                    "-A {chain} -d {destination} -s {source}{protocol} -j RETURN"
                 ));
             }
         }

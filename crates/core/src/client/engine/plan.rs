@@ -71,6 +71,7 @@ pub fn build(inputs: &Inputs<'_>) -> Plan {
                 path,
                 relay,
                 proxy: inputs.proxies.get(&peer.id).copied(),
+                wireguard: peer.wireguard,
             }
         })
         .collect();

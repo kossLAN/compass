@@ -8,14 +8,18 @@ use rtnetlink::packet_route::route::RouteProtocol;
 use rtnetlink::packet_route::rule::{RuleAction, RuleAttribute, RuleFlags, RuleMessage};
 
 use super::link::Links;
-use super::{ENOENT, PROTOCOL, ignore_gone};
+use super::{ENOENT, Owner, ignore_gone};
 use crate::{NetError, RuleSpec};
 
-pub async fn sync(links: &Links, desired: &BTreeSet<RuleSpec>) -> Result<(), NetError> {
+pub async fn sync(
+    links: &Links,
+    owner: Owner,
+    desired: &BTreeSet<RuleSpec>,
+) -> Result<(), NetError> {
     let handle = links.handle();
     let mut present = BTreeSet::new();
 
-    for message in owned(links).await? {
+    for message in owned(links, owner).await? {
         let spec = spec_of(&message);
 
         if desired.contains(&spec) {
@@ -33,14 +37,15 @@ pub async fn sync(links: &Links, desired: &BTreeSet<RuleSpec>) -> Result<(), Net
 
     for spec in desired.difference(&present) {
         let mut request = handle.rule().add();
-        *request.message_mut() = build(spec);
+        *request.message_mut() = build(spec, owner);
         request.execute().await.map_err(NetError::rtnetlink)?;
     }
 
     Ok(())
 }
 
-async fn owned(links: &Links) -> Result<Vec<RuleMessage>, NetError> {
+async fn owned(links: &Links, owner: Owner) -> Result<Vec<RuleMessage>, NetError> {
+    let protocol = RuleAttribute::Protocol(RouteProtocol::from(owner.protocol()));
     let mut rules = Vec::new();
 
     for version in [IpVersion::V4, IpVersion::V6] {
@@ -52,11 +57,11 @@ async fn owned(links: &Links) -> Result<Vec<RuleMessage>, NetError> {
             .try_collect()
             .await
             .map_err(NetError::rtnetlink)?;
-        rules.extend(messages.into_iter().filter(|message| {
-            message
-                .attributes
-                .contains(&RuleAttribute::Protocol(RouteProtocol::from(PROTOCOL)))
-        }));
+        rules.extend(
+            messages
+                .into_iter()
+                .filter(|message| message.attributes.contains(&protocol)),
+        );
     }
 
     Ok(rules)
@@ -67,6 +72,7 @@ fn spec_of(message: &RuleMessage) -> RuleSpec {
         priority: 0,
         ipv6: message.header.family == AddressFamily::Inet6,
         table: u32::from(message.header.table),
+        input: None,
         destination: None,
         unless_fwmark: None,
         suppress_prefix_length: None,
@@ -76,6 +82,7 @@ fn spec_of(message: &RuleMessage) -> RuleSpec {
         match attribute {
             RuleAttribute::Priority(priority) => spec.priority = *priority,
             RuleAttribute::Table(table) => spec.table = *table,
+            RuleAttribute::Iifname(name) => spec.input = Some(name.clone()),
             RuleAttribute::Destination(address) => {
                 spec.destination = IpNet::new(*address, message.header.dst_len).ok();
             },
@@ -92,7 +99,7 @@ fn spec_of(message: &RuleMessage) -> RuleSpec {
     spec
 }
 
-fn build(spec: &RuleSpec) -> RuleMessage {
+fn build(spec: &RuleSpec, owner: Owner) -> RuleMessage {
     let mut message = RuleMessage::default();
 
     message.header.family = if spec.ipv6 {
@@ -105,8 +112,14 @@ fn build(spec: &RuleSpec) -> RuleMessage {
     message.attributes = vec![
         RuleAttribute::Priority(spec.priority),
         RuleAttribute::Table(spec.table),
-        RuleAttribute::Protocol(RouteProtocol::from(PROTOCOL)),
+        RuleAttribute::Protocol(RouteProtocol::from(owner.protocol())),
     ];
+
+    if let Some(input) = &spec.input {
+        message
+            .attributes
+            .push(RuleAttribute::Iifname(input.clone()));
+    }
 
     if let Some(destination) = spec.destination {
         message.header.dst_len = destination.prefix_len();
