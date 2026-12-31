@@ -1,8 +1,3 @@
-#![expect(
-    clippy::big_endian_bytes,
-    reason = "the STUN magic cookie is in network byte order"
-)]
-
 use std::net::SocketAddr;
 
 pub const MAGIC_COOKIE: u32 = 0x2112_a442;

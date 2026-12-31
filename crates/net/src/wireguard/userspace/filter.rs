@@ -314,10 +314,6 @@ fn icmp(protocol: IpNumber, message: &[u8]) -> Option<Icmp<'_>> {
     })
 }
 
-#[expect(
-    clippy::big_endian_bytes,
-    reason = "an ICMP error quotes only the first bytes of the transport header, which hold the ports in network order"
-)]
 fn quoted(original: &[u8]) -> Option<Endpoints> {
     let (ip, _) = LaxIpSlice::from_slice(original).ok()?;
     let payload = ip.payload();

@@ -1,8 +1,3 @@
-#![expect(
-    clippy::big_endian_bytes,
-    reason = "UDP and IP headers are in network byte order"
-)]
-
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 

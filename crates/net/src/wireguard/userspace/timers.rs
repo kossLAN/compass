@@ -53,10 +53,6 @@ pub fn catch_up(session: &mut Session, batch: &mut Batch) {
     }
 }
 
-#[expect(
-    clippy::infinite_loop,
-    reason = "the device aborts this task when it is deleted"
-)]
 pub async fn run(shared: Arc<Shared>) {
     let mut batch = Batch::default();
     let mut active_at = None;

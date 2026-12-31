@@ -1,8 +1,3 @@
-#![expect(
-    clippy::big_endian_bytes,
-    reason = "STUN headers are in network byte order"
-)]
-
 use compass_net::is_stun;
 
 const HEADER_LEN: usize = 20;
